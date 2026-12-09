@@ -141,13 +141,13 @@ export default function PracticeMain({
             <p className="font-semibold text-primary">
               💡 Pro Tip — {subtopic}:
             </p>
-            <p className="text-default-700 dark:text-default-300">{tip}</p>
+            <p className="text-default-700 dark:text-default-300"><ParsedMathText text={tip} /></p>
           </div>
         )}
         {trap && (
           <div className="rounded border-l-4 border-warning bg-warning-50 p-3 text-sm dark:bg-warning-950">
             <p className="font-semibold text-warning">⚠️ Common Trap:</p>
-            <p className="text-default-700 dark:text-default-300">{trap}</p>
+            <p className="text-default-700 dark:text-default-300"><ParsedMathText text={trap} /></p>
           </div>
         )}
       </div>
@@ -155,17 +155,58 @@ export default function PracticeMain({
   };
 
   const renderInput = () => {
-    // ✅ Ưu tiên: có options thì render MCQ bất kể field type nói gì
     const hasOptions = Array.isArray(options) && options.length > 0;
 
     if (hasOptions) {
       return (
         <div className="space-y-3">
           {options!.map((opt) => {
-            const isSelected = selectedOption === opt.id;
+            const isUserSelection = selectedOption === opt.id;
             const isStruck = struckOptions.has(opt.id);
-
             const isOptionDisabled = disabled || isStruck;
+
+            const showResult = showFeedback;
+            const isRightAnswer = showResult && correctAnswer === opt.label;
+            const isUserWrong =
+              showResult && isUserSelection && !isCorrect;
+
+            const labelClass = clsx(
+              "flex h-8 w-8 items-center justify-center rounded-full border font-semibold transition-all",
+              !showResult && isUserSelection &&
+              "border-primary bg-primary text-white",
+              !showResult && !isUserSelection &&
+              "border-default-300 bg-default-100 text-default-700 group-hover:border-primary",
+              isRightAnswer && "border-success bg-success-100 text-success-700",
+              isUserWrong && "border-danger  bg-danger-100  text-danger-700",
+              showResult && !isRightAnswer && !isUserWrong &&
+              "border-default-300 bg-default-100 text-default-700",
+            );
+
+            const iconVisible =
+              (!showResult && isUserSelection) || isRightAnswer || isUserWrong;
+
+            const iconClass = clsx(
+              "ml-2 flex h-7 w-7 items-center justify-center rounded-full border-2 transition-all duration-200",
+              iconVisible ? "scale-100 opacity-100" : "scale-75 opacity-0",
+              !showResult && isUserSelection && "border-success bg-white text-success",
+              isRightAnswer && "border-success bg-white text-success",
+              isUserWrong && "border-danger  bg-white text-danger",
+            );
+
+            const cardClass = clsx(
+              "group flex items-center justify-between rounded-xl border px-4 py-3 select-none transition-all duration-200 ease-out",
+              !isOptionDisabled && "cursor-pointer active:scale-[0.98]",
+              !showResult && isUserSelection &&
+              "border-primary bg-primary-50 shadow-lg ring-2 ring-primary/20 dark:bg-primary/15",
+              !showResult && !isUserSelection &&
+              "border-default-200 bg-white hover:border-primary/60 hover:bg-default-100 hover:shadow-md dark:border-default-700 dark:bg-default-900 dark:hover:bg-default-800",
+              isRightAnswer && "border-success bg-success-50 dark:bg-success-950/30",
+              isUserWrong && "border-danger  bg-danger-50  dark:bg-danger-950/30",
+              showResult && !isRightAnswer && !isUserWrong &&
+              "border-default-200 bg-white dark:border-default-700 dark:bg-default-900",
+              isStruck && "opacity-50",
+              disabled && "pointer-events-none",
+            );
 
             return (
               <div
@@ -173,74 +214,28 @@ export default function PracticeMain({
                 role="button"
                 tabIndex={isOptionDisabled ? -1 : 0}
                 onClick={() => {
-                  if (!isOptionDisabled) {
-                    onOptionSelect(opt.id);
-                  }
+                  if (!isOptionDisabled) onOptionSelect(opt.id);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isOptionDisabled) {
-                    onOptionSelect(opt.id);
-                  }
+                  if (e.key === "Enter" && !isOptionDisabled) onOptionSelect(opt.id);
                 }}
-                className={`
-        group
-        flex items-center justify-between
-        rounded-xl border
-        px-4 py-3
-        select-none
-        transition-all duration-200 ease-out
-
-        ${!isOptionDisabled ? "cursor-pointer active:scale-[0.98]" : ""}
-
-        ${isSelected
-                    ? "border-primary bg-primary-50 shadow-lg ring-2 ring-primary/20 dark:bg-primary/15"
-                    : "border-default-200 bg-white hover:border-primary/60 hover:bg-default-100 hover:shadow-md dark:border-default-700 dark:bg-default-900 dark:hover:bg-default-800"
-                  }
-
-        ${isStruck ? "opacity-50" : ""}
-
-        ${disabled ? "pointer-events-none" : ""}
-      `}
+                className={cardClass}
               >
                 <div className="flex items-start gap-3">
-                  <div
-                    className={`
-            flex h-8 w-8 items-center justify-center
-            rounded-full
-            border
-            font-semibold
-            transition-all
-
-            ${isSelected
-                        ? "border-primary bg-primary text-green-400"
-                        : "border-default-300 bg-default-100 group-hover:border-primary"
-                      }
-          `}
-                  >
-                    {opt.label}
-                  </div>
+                  <div className={labelClass}>{opt.label}</div>
 
                   <div className="relative flex-1">
                     <div
-                      className={`
-              transition-opacity
-              ${isStruck ? "opacity-40" : ""}
-            `}
+                      className={clsx(
+                        "transition-opacity",
+                        isStruck && "opacity-40",
+                      )}
                     >
                       <ParsedMathText text={opt.content} />
                     </div>
 
                     {isStruck && (
-                      <span
-                        className="
-                pointer-events-none
-                absolute inset-x-0 top-1/2
-                h-[2px]
-                -translate-y-1/2
-                rounded-full
-                bg-black/60
-              "
-                      />
+                      <span className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded-full bg-black/60" />
                     )}
                   </div>
                 </div>
@@ -262,20 +257,12 @@ export default function PracticeMain({
                     )}
                   </Button>
 
-                  <div
-                    className={`
-                      ml-2 flex h-7 w-7 items-center justify-center
-                      rounded-full
-                      border-2
-                      transition-all duration-200
-
-                      ${isSelected
-                        ? "border-success bg-white text-success scale-100 opacity-100"
-                        : "border-default-300 bg-transparent scale-75 opacity-0"
-                      }
-                    `}
-                  >
-                    <Check className="h-4 w-4" />
+                  <div className={iconClass}>
+                    {!showResult && isUserSelection && (
+                      <Check className="h-4 w-4" />
+                    )}
+                    {isRightAnswer && <Check className="h-4 w-4" />}
+                    {isUserWrong && <Xmark className="h-4 w-4" />}
                   </div>
                 </div>
               </div>
@@ -285,7 +272,6 @@ export default function PracticeMain({
       );
     }
 
-    // ✅ Không có options → phân biệt GRID_IN vs text
     const normalizedType = String(type ?? "")
       .toUpperCase()
       .replace(/-/g, "_");
@@ -379,8 +365,8 @@ export default function PracticeMain({
         {showFeedback && (
           <div
             className={`mb-4 rounded-lg border p-4 ${isCorrect
-                ? "border-success bg-success-100 dark:border-success-600 dark:bg-success-900/30"
-                : "border-danger bg-danger-100 dark:border-danger-600 dark:bg-danger-900/30"
+              ? "border-success bg-success-100 dark:border-success-600 dark:bg-success-900/30"
+              : "border-danger bg-danger-100 dark:border-danger-600 dark:bg-danger-900/30"
               }`}
           >
             <div className="flex items-start justify-between">

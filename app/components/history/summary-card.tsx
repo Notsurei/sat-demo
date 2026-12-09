@@ -18,7 +18,6 @@ export default function SummaryCard({
   description,
   iconClass = "bg-primary/10 text-primary",
 }: SummaryCardProps) {
-  /* FIX: handle null/undefined/NaN/empty */
   let displayValue: string | number = "--";
   if (value !== null && value !== undefined) {
     if (typeof value === "number") {

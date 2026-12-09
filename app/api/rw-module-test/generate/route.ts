@@ -10,6 +10,12 @@ import {
   type PlanType,
 } from "@/app/api/util/plan-limit";
 import { resolveUserSubscription } from "@/app/api/util/subscription";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
 
 const RW_CONFIG = {
   moduleCount: 2,
@@ -30,6 +36,28 @@ const RW_CONFIG = {
 } as const;
 
 const MAX_PER_SUBTOPIC = 2;
+const MAX_TITLE_LEN = 200;
+
+const genBuckets = new Map<string, { count: number; resetAt: number }>();
+const GEN_LIMIT = 3;
+const GEN_WINDOW_MS = 10 * 60_000;
+
+function checkGenLimit(userId: string) {
+  const now = Date.now();
+  const bucket = genBuckets.get(userId);
+  if (!bucket || bucket.resetAt <= now) {
+    genBuckets.set(userId, { count: 1, resetAt: now + GEN_WINDOW_MS });
+    return { ok: true as const };
+  }
+  if (bucket.count >= GEN_LIMIT) {
+    return {
+      ok: false as const,
+      retryAfterSec: Math.ceil((bucket.resetAt - now) / 1000),
+    };
+  }
+  bucket.count++;
+  return { ok: true as const };
+}
 
 interface QuestionStub {
   id: string;
@@ -154,21 +182,32 @@ function buildRwModule(
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
-    const title =
-      typeof body.title === "string" && body.title.trim()
-        ? body.title.trim()
-        : `SAT RW Module ${Date.now()}`;
-
-    const userId = request.headers.get("x-user-id");
-
-    if (!userId) {
+    const rl = checkGenLimit(userId);
+    if (!rl.ok) {
       return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 },
+        {
+          success: false,
+          code: "RATE_LIMITED",
+          error: "Too many requests. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: {
+            ...NO_STORE,
+            "Retry-After": String(rl.retryAfterSec ?? 60),
+          },
+        },
       );
     }
+
+    const body = await request.json().catch(() => ({}));
+    const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
+    const title = rawTitle
+      ? rawTitle.slice(0, MAX_TITLE_LEN)
+      : `SAT RW Module ${Date.now()}`;
 
     const sub = await resolveUserSubscription(userId);
     const plan = sub.plan as PlanType;
@@ -182,9 +221,7 @@ export async function POST(request: NextRequest) {
           status: { in: ["IN_PROGRESS", "COMPLETED", "EXPIRED"] },
           createdAt: { gte: getMonthStart() },
         },
-        select: {
-          examId: true, // ✅ sửa: examId có sẵn trên RwModuleSession
-        },
+        select: { examId: true },
       });
 
       const distinctExamIds = new Set(rwSessions.map((s) => s.examId));
@@ -205,7 +242,7 @@ export async function POST(request: NextRequest) {
                 : `You've used ${used}/${limit} RW modules this month. Upgrade for more attempts.`,
             data: { plan, limit, used, remaining: 0 },
           },
-          { status: 403 },
+          { status: 403, headers: NO_STORE },
         );
       }
     }
@@ -226,14 +263,17 @@ export async function POST(request: NextRequest) {
     const RW_REQUIRED = RW_CONFIG.questionsPerModule * 2;
 
     if (rwPool.length < RW_REQUIRED) {
+      console.error("[GenerateRwModule] Not enough questions", {
+        required: RW_REQUIRED,
+        available: rwPool.length,
+      });
       return NextResponse.json(
         {
           success: false,
-          error: `Not enough Reading & Writing questions. Required ≥${RW_REQUIRED}, available ${rwPool.length}.`,
-          code: "NOT_ENOUGH_RW_QUESTIONS",
-          data: { required: RW_REQUIRED, available: rwPool.length },
+          code: "BANK_UNAVAILABLE",
+          error: "Test bank is being updated. Please try again later.",
         },
-        { status: 400 },
+        { status: 503, headers: NO_STORE },
       );
     }
 
@@ -318,16 +358,22 @@ export async function POST(request: NextRequest) {
           sections: sectionsPayload,
         },
       },
-      { status: 201 },
+      { status: 201, headers: NO_STORE },
     );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("[GenerateRwModule] Error:", error);
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : "Internal Server Error",
+        error: "Failed to generate RW module. Please try again.",
       },
-      { status: 500 },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

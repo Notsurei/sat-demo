@@ -11,7 +11,6 @@ import {
   Cup,
 } from "@gravity-ui/icons";
 
-/* Mở rộng để accept cả 2 shape: mapped (totalCorrect) hoặc raw API (correct) */
 interface FullTest {
   id: string;
   examId: string;
@@ -63,7 +62,6 @@ export default function FullTestHistoryCard({
   const t = useTranslations("fullTestReport.history.card");
   const locale = useLocale();
 
-  /* ── FIX: đọc cả 2 shape (mapped + raw API) ── */
   const safeCorrect = Number(test.totalCorrect ?? test.correct ?? 0);
   const safeWrong = Number(test.totalWrong ?? test.incorrect ?? 0);
   const safeSkipped = Number(test.totalSkipped ?? test.unanswered ?? 0);
@@ -90,7 +88,6 @@ export default function FullTestHistoryCard({
 
   const hasData = safeAnswered > 0;
 
-  /* accuracy = correct / answered — đúng SAT */
   const accuracy = hasData
     ? Math.round((safeCorrect / safeAnswered) * 100)
     : 0;
@@ -156,7 +153,6 @@ export default function FullTestHistoryCard({
           </Chip>
         </div>
 
-        {/* Stats */}
         <div className="mt-5 grid grid-cols-3 gap-3">
           <div className="rounded-xl bg-default-50 p-3 dark:bg-default-800/50">
             <p className="text-xs font-medium leading-snug text-default-400">
@@ -188,7 +184,6 @@ export default function FullTestHistoryCard({
           </div>
         </div>
 
-        {/* Progress bar */}
         {!isCompleted && !isExpired && totalSections > 0 && (
           <div className="mt-4">
             <div className="mb-1 flex items-center justify-between text-xs text-default-500">
@@ -209,7 +204,6 @@ export default function FullTestHistoryCard({
           </div>
         )}
 
-        {/* Meta */}
         <div className="mt-5 flex flex-wrap items-center gap-4 text-xs text-default-400">
           <span className="flex items-center gap-1.5">
             <Calendar width={14} />

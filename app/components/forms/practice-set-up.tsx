@@ -31,10 +31,16 @@ const LEVEL_KEYS = [
   { id: "hard", labelKey: "hard" },
 ] as const;
 
+// const QUESTION_COUNT_KEYS = [
+//   { id: "15", labelKey: "15", plans: ["FREE", "BASIC", "PREMIUM", "VIP"] },
+//   { id: "25", labelKey: "25", plans: ["BASIC", "PREMIUM", "VIP"] },
+//   { id: "50", labelKey: "50", plans: ["PREMIUM", "VIP"] },
+// ] as const;
+
 const QUESTION_COUNT_KEYS = [
   { id: "15", labelKey: "15", plans: ["FREE", "BASIC", "PREMIUM", "VIP"] },
-  { id: "25", labelKey: "25", plans: ["BASIC", "PREMIUM", "VIP"] },
-  { id: "50", labelKey: "50", plans: ["PREMIUM", "VIP"] },
+  { id: "25", labelKey: "25", plans: ["FREE", "BASIC", "PREMIUM", "VIP"] },
+  { id: "50", labelKey: "50", plans: ["FREE", "BASIC", "PREMIUM", "VIP"] },
 ] as const;
 
 const CATEGORY_OPTIONS = {
@@ -227,6 +233,32 @@ export default function PracticeSetUp({ onLoadingChange }: PracticeSetUpProps) {
 
       router.push(`/practice/${data.practiceId}`);
     } catch (error) {
+      if (
+        axios.isAxiosError(error) &&
+        error.response?.data?.code === "NOT_ENOUGH_QUESTIONS"
+      ) {
+        const available: number = error.response.data.availableQuestions ?? 0;
+        const requested: number =
+          error.response.data.requestedQuestions ?? Number(count);
+
+        toast.warning(t("toast.notEnoughQuestionsTitle"), {
+          description: t("toast.notEnoughQuestionsDescription", {
+            available,
+            requested,
+          }),
+          actionProps: {
+            children: t("toast.useAvailableButton", { count: available }),
+            onPress: () => {
+              toast.clear();
+              setCount(String(available));
+            },
+            variant: "tertiary",
+          },
+        });
+
+        return;
+      }
+
       toast.danger(t("toast.startFailedTitle"), {
         actionProps: {
           children: t("toast.gotItButton"),

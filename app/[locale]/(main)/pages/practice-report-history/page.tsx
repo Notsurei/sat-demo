@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 
 import { useAuthStore } from "@/zustand/auth-store";
 
-import { useRouter } from "@/i18n/navigation";
+import { useRouter } from "next/navigation";
 import HistorySummary from "./components/history-summary";
 import PracticeHistoryList from "./components/practice-history-list";
 

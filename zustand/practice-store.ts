@@ -61,6 +61,37 @@ interface PracticeStore {
   reset: () => void;
 }
 
+function mapQuestion(q: any): PracticeQuestion {
+  const options = Array.isArray(q.options)
+    ? q.options.map((o: any) => ({
+        id: o.id,
+        label: o.label,
+        content: o.content,
+      }))
+    : [];
+
+  const correctOpt = Array.isArray(q.options)
+    ? q.options.find((o: any) => o.isCorrect === true)
+    : undefined;
+
+  return {
+    id: q.id,
+    prompt: q.prompt,
+    type: q.type === "MCQ" ? "MCQ" : q.type === "GRID_IN" ? "GRID_IN" : "text",
+    passage: q.passage || null,
+    hint: q.explanation || null,
+    explanation: q.explanation || null,
+    options,
+    correctOptionId: correctOpt?.id,
+    correctAnswer:
+      correctOpt?.label || q.correctAnswer || q.correctTextAnswer || undefined,
+    correctTextAnswer: q.correctTextAnswer || undefined,
+    difficulty: q.difficulty,
+    domain: q.domain,
+    subtopic: q.subtopic,
+  };
+}
+
 export const usePracticeStore = create<PracticeStore>((set, get) => ({
   practiceId: null,
   questions: [],
@@ -73,41 +104,17 @@ export const usePracticeStore = create<PracticeStore>((set, get) => ({
     set({ loading: true, error: null });
 
     try {
-      const res = await axios.post("/api/practice/create", payload);
-
-      const questions = res.data.questions.map((q: any) => {
-        const correctOpt = q.options?.find((o: any) => o.isCorrect);
-
-        return {
-          id: q.id,
-          prompt: q.prompt,
-          type:
-            q.type === "MCQ"
-              ? "MCQ"
-              : q.type === "GRID_IN"
-                ? "GRID_IN"
-                : "text",
-          explanation: q.explanation || null,
-          passage: q.passage || null,
-          hint: q.explanation || null,
-          options:
-            q.options?.map((o: any) => ({
-              id: o.id,
-              label: o.label,
-              content: o.content,
-            })) || [],
-          correctOptionId: correctOpt?.id,
-          correctAnswer:
-            correctOpt?.label ||
-            q.correctAnswer ||
-            q.correctTextAnswer ||
-            undefined,
-          correctTextAnswer: q.correctTextAnswer || undefined,
-          difficulty: q.difficulty,
-          domain: q.domain,
-          subtopic: q.subtopic,
-        };
+      const res = await axios.post("/api/practice/create", payload, {
+        withCredentials: true,
       });
+
+      if (!res.data?.success) {
+        throw new Error(res.data?.error || "Failed to create practice");
+      }
+
+      const questions: PracticeQuestion[] = (res.data.questions ?? []).map(
+        mapQuestion,
+      );
 
       set({
         practiceId: res.data.practiceId,
@@ -115,6 +122,7 @@ export const usePracticeStore = create<PracticeStore>((set, get) => ({
         currentQuestion: 0,
         answers: {},
         loading: false,
+        error: null,
       });
     } catch (error: any) {
       set({
@@ -125,110 +133,67 @@ export const usePracticeStore = create<PracticeStore>((set, get) => ({
     }
   },
 
-  fetchPractice: async (practiceId: string) => {
-    set({
-      loading: true,
-      error: null,
-      questions: [],
-      answers: {},
-      practiceId: null,
-    });
+  fetchPractice: async (practiceId) => {
+    set({ loading: true, error: null });
 
     try {
-      const res = await axios.get(`/api/practice/practice/${practiceId}`, {
+      const res = await axios.get(`/api/practice/${practiceId}/practice`, {
         withCredentials: true,
       });
 
-      if (!res.data.success) {
-        throw new Error(res.data.error || "Failed to load practice");
+      if (!res.data?.success) {
+        throw new Error(res.data?.error || "Failed to load practice");
       }
 
-      const { subject, domain, subtopic } = res.data;
-
       usePracticeConfigStore.setState({
-        subject: subject || "",
-        category: domain || "",
-        subtopic: subtopic || "",
+        subject: res.data.subject || "",
+        category: res.data.domain || "",
+        subtopic: res.data.subtopic || "",
       });
 
-      const questions = res.data.questions.map((q: any) => {
-        const correctOpt = q.options?.find((o: any) => o.isCorrect);
-        return {
-          id: q.id,
-          prompt: q.prompt,
-          type:
-            q.type === "MCQ"
-              ? "MCQ"
-              : q.type === "GRID_IN"
-                ? "GRID_IN"
-                : "text",
-          passage: q.passage || null,
-          hint: q.explanation || null,
-          explanation: q.explanation || null,
-          options:
-            q.options?.map((o: any) => ({
-              id: o.id,
-              label: o.label,
-              content: o.content,
-            })) || [],
-          correctOptionId: correctOpt?.id,
-          correctAnswer:
-            correctOpt?.label ||
-            q.correctAnswer ||
-            q.correctTextAnswer ||
-            undefined,
-          correctTextAnswer: q.correctTextAnswer || undefined,
-          difficulty: q.difficulty,
-          domain: q.domain,
-          subtopic: q.subtopic,
-        };
-      });
+      const questions: PracticeQuestion[] = (res.data.questions ?? []).map(
+        mapQuestion,
+      );
 
       set({
-        practiceId: res.data.practiceId,
+        practiceId: res.data.practiceId ?? practiceId,
         questions,
-        currentQuestion: res.data.currentQuestion || 0,
-        answers: res.data.answers || {},
+        currentQuestion: res.data.currentQuestion ?? 0,
+        answers: res.data.answers ?? {},
         loading: false,
+        error: null,
       });
     } catch (error: any) {
       set({
         error: error.response?.data?.error || "Failed to load practice",
         loading: false,
       });
-      throw error;
     }
   },
 
-  submitPractice: async (questionTimes: Record<string, number>) => {
+  submitPractice: async (questionTimes) => {
     const { practiceId, answers } = get();
 
     if (!practiceId) {
       throw new Error("Practice not found");
     }
 
-    set({
-      loading: true,
-      error: null,
-    });
+    set({ loading: true, error: null });
 
     try {
-      const res = await axios.post(`/api/practice/submit/${practiceId}`, {
-        answers,
-        questionTimes,
-      });
+      const res = await axios.post(
+        `/api/practice/${practiceId}/submit`,
+        { answers, questionTimes },
+        { withCredentials: true },
+      );
 
-      set({
-        loading: false,
-      });
-
+      set({ loading: false });
       return res.data;
     } catch (error: any) {
       set({
         loading: false,
         error: error.response?.data?.error || "Failed to submit practice",
       });
-
       throw error;
     }
   },
@@ -237,7 +202,7 @@ export const usePracticeStore = create<PracticeStore>((set, get) => ({
     set((state) => ({
       currentQuestion: Math.min(
         state.currentQuestion + 1,
-        state.questions.length - 1,
+        Math.max(0, state.questions.length - 1),
       ),
     })),
 

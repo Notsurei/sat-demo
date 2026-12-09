@@ -15,7 +15,7 @@ import { Link, usePathname, useRouter } from "@/i18n/navigation";
 import { siteConfig } from "@/config/site";
 import { Logo } from "@/app/components/icons-list/icons";
 import { useAuthStore } from "@/zustand/auth-store";
-import AuthModal from "../modal-button/auth-modal";
+import AuthModal from "../forms/auth-modal";
 import LanguageSwitcher from "@/app/components/language-switcher/lang-switcher";
 
 export const Navbar = () => {

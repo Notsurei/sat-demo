@@ -10,31 +10,64 @@ import {
   type PlanType,
 } from "@/app/api/util/plan-limit";
 import { resolveUserSubscription } from "@/app/api/util/subscription";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
 
 interface RouteContext {
   params: Promise<{ examId: string }>;
 }
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
+
+const STALE_SESSION_MS = 30 * 60_000;
+
+const MAX_TX_RETRIES = 3;
+const RETRY_DELAY_MS = 80;
 
 function getMonthStart(): Date {
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 }
 
+function getPrismaErrorCode(error: unknown): string | null {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return null;
+}
+
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const userId = request.headers.get("x-user-id");
-    if (!userId) {
+    const user = getUserFromRequest(request);
+    const userId = user.id;
+
+    const { examId } = await context.params;
+    if (!examId || !/^c[a-z0-9]{24}$/i.test(examId)) {
       return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 },
+        { success: false, message: "Invalid exam ID" },
+        { status: 400, headers: NO_STORE },
       );
     }
 
-    const { examId } = await context.params;
-    if (!examId) {
+    const dbUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!dbUser) {
       return NextResponse.json(
-        { success: false, message: "Exam ID required" },
-        { status: 400 },
+        { success: false, message: "User not found" },
+        { status: 401, headers: NO_STORE },
       );
     }
 
@@ -51,7 +84,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
           createdAt: { gte: getMonthStart() },
         },
       });
-
       if (used >= limit) {
         return NextResponse.json(
           {
@@ -60,7 +92,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
             error: `You've reached your limit (${limit} RW tests this month).`,
             data: { plan, limit, used, remaining: 0 },
           },
-          { status: 403 },
+          { status: 403, headers: NO_STORE },
         );
       }
     }
@@ -92,7 +124,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!exam) {
       return NextResponse.json(
         { success: false, message: "Exam not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
@@ -102,64 +134,195 @@ export async function POST(request: NextRequest, context: RouteContext) {
           success: false,
           message: `Expected 2 RW sections (M1+M2), got ${exam.sections.length}`,
         },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
     const m1 = exam.sections[0];
+    if (!m1) {
+      return NextResponse.json(
+        { success: false, message: "Exam configuration is invalid" },
+        { status: 400, headers: NO_STORE },
+      );
+    }
 
     if (m1._count.questions === 0) {
       return NextResponse.json(
         { success: false, message: "Module 1 has no questions" },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
-    const existing = await prisma.rwModuleSession.findFirst({
-      where: { userId, examId, status: "IN_PROGRESS" },
-      select: { id: true },
-    });
+    if (
+      exam.sections.some((s) => !Number.isFinite(s.duration) || s.duration <= 0)
+    ) {
+      console.error("[RwStart] Invalid section duration:", exam.id);
+      return NextResponse.json(
+        { success: false, message: "Exam configuration is invalid" },
+        { status: 400, headers: NO_STORE },
+      );
+    }
 
-    if (existing) {
+    const now = new Date();
+    let result:
+      | {
+          created: true;
+          sessionId: string;
+          status: string;
+          currentSectionOrder: number;
+        }
+      | {
+          created: false;
+          sessionId: string;
+          status: string;
+          currentSectionOrder: number;
+        }
+      | null = null;
+
+    for (let attempt = 0; attempt < MAX_TX_RETRIES; attempt++) {
+      try {
+        result = await prisma.$transaction(
+          async (tx) => {
+            const existing = await tx.rwModuleSession.findFirst({
+              where: {
+                userId,
+                examId: exam.id,
+                status: "IN_PROGRESS",
+              },
+              select: {
+                id: true,
+                status: true,
+                currentSectionOrder: true,
+                lastActivityAt: true,
+              },
+            });
+
+            if (existing) {
+              const ageMs =
+                now.getTime() - new Date(existing.lastActivityAt).getTime();
+              const isStale = ageMs > STALE_SESSION_MS;
+
+              if (isStale) {
+                /* Mark COMPLETED — tương thích enum; session cũ không block user */
+                await tx.rwModuleSession.update({
+                  where: { id: existing.id },
+                  data: { status: "COMPLETED", completedAt: now },
+                });
+                console.info("[RwStart] auto-closed stale session", {
+                  sessionId: existing.id,
+                  userId,
+                  examId: exam.id,
+                  ageMinutes: Math.floor(ageMs / 60_000),
+                });
+              } else {
+                return {
+                  created: false as const,
+                  sessionId: existing.id,
+                  status: existing.status,
+                  currentSectionOrder: existing.currentSectionOrder,
+                };
+              }
+            }
+
+            const newSession = await tx.rwModuleSession.create({
+              data: {
+                userId,
+                examId: exam.id,
+                status: "IN_PROGRESS",
+                currentSectionOrder: m1.order,
+                startedAt: now,
+                lastActivityAt: now,
+              },
+              select: {
+                id: true,
+                status: true,
+                currentSectionOrder: true,
+              },
+            });
+
+            await tx.rwModuleSectionSession.createMany({
+              data: exam.sections.map((s, idx) => ({
+                rwModuleSessionId: newSession.id,
+                examSectionId: s.id,
+                status: idx === 0 ? "IN_PROGRESS" : "NOT_STARTED",
+                startedAt: idx === 0 ? now : null,
+                timeSpent: 0,
+                remainingTime: s.duration * 60,
+                lastActivityAt: now,
+              })),
+            });
+
+            return {
+              created: true as const,
+              sessionId: newSession.id,
+              status: newSession.status,
+              currentSectionOrder: newSession.currentSectionOrder,
+            };
+          },
+          { isolationLevel: "Serializable" },
+        );
+
+        break;
+      } catch (err) {
+        const code = getPrismaErrorCode(err);
+
+        if (code === "P2034" && attempt < MAX_TX_RETRIES - 1) {
+          console.warn(
+            `[RwStart] P2034 conflict, retry ${attempt + 1}/${MAX_TX_RETRIES}`,
+          );
+          await sleep(RETRY_DELAY_MS * (attempt + 1));
+          continue;
+        }
+
+        if (code === "P2002") {
+          return NextResponse.json(
+            {
+              success: false,
+              code: "ACTIVE_SESSION_CONFLICT",
+              message: "You already have an active RW test session",
+            },
+            { status: 409, headers: NO_STORE },
+          );
+        }
+
+        if (code === "P2034") {
+          return NextResponse.json(
+            {
+              success: false,
+              code: "CONCURRENT_REQUEST",
+              message: "Please retry in a moment.",
+            },
+            { status: 409, headers: NO_STORE },
+          );
+        }
+
+        throw err;
+      }
+    }
+
+    if (!result) {
+      return NextResponse.json(
+        { success: false, message: "Failed to start RW test" },
+        { status: 500, headers: NO_STORE },
+      );
+    }
+
+    /* 7. Session đã active → 409 */
+    if (!result.created) {
       return NextResponse.json(
         {
           success: false,
           message: "You already have an active RW test",
           code: "ACTIVE_SESSION_EXISTS",
-          data: { sessionId: existing.id },
+          data: {
+            sessionId: result.sessionId,
+            status: result.status,
+            currentSectionOrder: result.currentSectionOrder,
+          },
         },
-        { status: 409 },
+        { status: 409, headers: NO_STORE },
       );
     }
-
-    const now = new Date();
-
-    const session = await prisma.$transaction(async (tx) => {
-      const parent = await tx.rwModuleSession.create({
-        data: {
-          userId,
-          examId,
-          status: "IN_PROGRESS",
-          currentSectionOrder: m1.order,
-          startedAt: now,
-          lastActivityAt: now,
-        },
-      });
-
-      await tx.rwModuleSectionSession.createMany({
-        data: exam.sections.map((s, idx) => ({
-          rwModuleSessionId: parent.id,
-          examSectionId: s.id,
-          status: idx === 0 ? "IN_PROGRESS" : "NOT_STARTED",
-          startedAt: idx === 0 ? now : null,
-          timeSpent: 0,
-          remainingTime: s.duration * 60,
-          lastActivityAt: now,
-        })),
-      });
-
-      return parent;
-    });
 
     const examQuestions = await prisma.examQuestion.findMany({
       where: { examSectionId: m1.id },
@@ -189,11 +352,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       {
         success: true,
         data: {
-          sessionId: session.id,
+          sessionId: result.sessionId,
           examId: exam.id,
-          status: session.status,
+          status: result.status,
           currentSectionOrder: m1.order,
-          startedAt: session.startedAt,
+          startedAt: now,
           exam: {
             id: exam.id,
             title: exam.title,
@@ -222,17 +385,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
           })),
         },
       },
-      { status: 201 },
+      { status: 201, headers: NO_STORE },
     );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("[RwStart] Error:", error);
     return NextResponse.json(
-      {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to start RW test",
-      },
-      { status: 500 },
+      { success: false, message: "Failed to start RW test" },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

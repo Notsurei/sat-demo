@@ -12,7 +12,7 @@ import {
 } from "@gravity-ui/icons";
 
 import { useAuthStore } from "@/zustand/auth-store";
-import { useRouter } from "@/i18n/navigation";
+import { useRouter } from "next/navigation";
 import SummaryCard from "@/app/components/history/summary-card";
 
 import type { TestHistory } from "./type";

@@ -18,7 +18,6 @@ interface FullTestHistorySummaryProps {
   history?: any[];
 }
 
-/* ── Helper: đọc field correct / answered từ nhiều nguồn ── */
 const getCorrect = (x: any): number => {
   const direct = Math.max(
     Number(x?.totalCorrect ?? 0),
@@ -119,7 +118,6 @@ export default function FullTestHistorySummary({
       (x) => String(x?.status ?? "").toUpperCase() === "COMPLETED",
     );
 
-    /* ── NEW: mean of per-session accuracies ── */
     const perSessionAccuracies = completed
       .map((x) => getSessionAccuracy(x))
       .filter((v): v is number => v !== null);
@@ -132,7 +130,6 @@ export default function FullTestHistorySummary({
         )
         : 0;
 
-    /* Avg score — trung bình cộng scaledScore */
     const scoredTests = completed.filter((x) => getScaled(x) !== null);
     averageScaledScore =
       scoredTests.length > 0
@@ -145,7 +142,6 @@ export default function FullTestHistorySummary({
     totalTests = history.length;
     completedTests = completed.length;
   } else {
-    /* Fallback — dùng props như cũ */
     totalTests = Number(totalTestsProp ?? 0);
     completedTests = Number(completedTestsProp ?? 0);
     averageAccuracy = Number(averageAccuracyProp ?? 0);
@@ -157,7 +153,6 @@ export default function FullTestHistorySummary({
         : null;
   }
 
-  /* Sanitize lần cuối */
   const safeTotal = Number.isFinite(totalTests) ? totalTests : 0;
   const safeCompleted = Number.isFinite(completedTests) ? completedTests : 0;
   const safeAccuracy = Number.isFinite(averageAccuracy)

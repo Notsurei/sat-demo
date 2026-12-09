@@ -288,7 +288,6 @@ export default function TestModeModal() {
         { withCredentials: true },
       );
 
-      /* ── FIX: lấy examId từ response, KHÔNG phải sectionId ── */
       const examId =
         genRes.data?.data?.examId ?? genRes.data?.examId;
 
@@ -764,7 +763,6 @@ export default function TestModeModal() {
                               </span>
                             )}
 
-                            {/* ── Text dưới: không phụ thuộc quota.plan ── */}
                             {isLocked && (
                               <span className="text-xs font-medium text-danger">
                                 {isFreePlan

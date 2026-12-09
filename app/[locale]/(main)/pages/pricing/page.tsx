@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 
 import { useRouter } from "@/i18n/navigation";
 import { useAuthStore } from "@/zustand/auth-store";
-import AuthModal from "@/app/components/modal-button/auth-modal";
+import AuthModal from "@/app/components/forms/auth-modal";
 
 const TIERS = [
   {

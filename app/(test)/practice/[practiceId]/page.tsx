@@ -28,7 +28,9 @@ const resolveQuestionType = (q: {
   type?: string | null;
   options?: unknown[] | null;
 }): QuestionType => {
-  const raw = String(q.type ?? "").toUpperCase().replace(/-/g, "_");
+  const raw = String(q.type ?? "")
+    .toUpperCase()
+    .replace(/-/g, "_");
   if (raw === "MCQ") return "MCQ";
   if (raw === "GRID_IN") return "GRID_IN";
   if (raw === "TEXT") return "text";
@@ -157,17 +159,11 @@ export default function PracticeScreen() {
 
   useEffect(() => {
     if (!currentQ) return;
-
     const ans = answers[currentQ.id];
-
     setShowFeedback(false);
-
     setIsCorrect(false);
-
     setShowHint(false);
-
     setSelectedOption(ans?.optionId ?? "");
-
     setTextAnswerLocal(ans?.textAnswer ?? "");
   }, [currentQuestion, currentQ?.id, answers]);
 
@@ -183,45 +179,23 @@ export default function PracticeScreen() {
     setTimeOutReached(false);
   }, [loading, currentQ?.id]);
 
-  // Debug tạm — xoá sau khi xác định được nguồn bug type
-  React.useEffect(() => {
-    if (!currentQ) return;
-    console.log("[currentQ]", {
-      id: currentQ.id,
-      type: currentQ.type,
-      hasOptions: Array.isArray(currentQ.options)
-        ? currentQ.options.length
-        : "not-array",
-      correctOptionId: currentQ.correctOptionId,
-      correctAnswer: currentQ.correctAnswer,
-      correctTextAnswer: currentQ.correctTextAnswer,
-    });
-  }, [currentQ?.id]);
-
   const handleOptionSelect = (optionId: string) => {
     if (!currentQ || showFeedback) return;
-
     setSelectedOption(optionId);
-
     setOptionAnswer(currentQ.id, optionId);
-
     setShowFeedback(false);
   };
 
   const handleTextChange = (value: string) => {
     if (!currentQ || showFeedback) return;
-
     setTextAnswerLocal(value);
-
     setTextAnswer(currentQ.id, value);
-
     setShowFeedback(false);
   };
 
   const handleCheck = () => {
     if (!currentQ) return;
     saveCurrentQuestionTime();
-
     let correct = false;
 
     if (isMcqQuestion(currentQ)) {
@@ -389,7 +363,6 @@ export default function PracticeScreen() {
     );
   }
 
-  // ✅ Suy ra type từ dữ liệu thực (options ưu tiên hơn field type)
   const type: QuestionType = resolveQuestionType(currentQ);
 
   let correctDisplay: string | undefined;
@@ -417,16 +390,6 @@ export default function PracticeScreen() {
   const canCheck = isMcqQuestion(currentQ)
     ? !!selectedOption
     : !!textAnswer.trim();
-
-  const subjectNameMap: Record<string, string> = {
-    SAT_MATH: "Math",
-
-    SAT_RW: "Reading & Writing",
-
-    SAT_PRECALCULUS: "Precalculus",
-
-    full: "Full Test",
-  };
 
   return (
     <div className="flex h-screen flex-col bg-default-50 dark:bg-default-900">
@@ -488,7 +451,7 @@ export default function PracticeScreen() {
         onNext={handleNext}
         showNext={showFeedback}
         nextLabel={
-          currentQuestion === total - 1 ? "📤 Submit" : "Next Question →"
+          currentQuestion === total - 1 ? "📤 Finish" : "Next Question →"
         }
         isNextDisabled={!showFeedback}
         canCheck={canCheck}

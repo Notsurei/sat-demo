@@ -13,11 +13,11 @@ export const siteConfig = {
       labelKey: "dashboard",
       href: "/pages/dashboard",
     },
-    { href: "/pages/subscription", labelKey: "subscription" },
-    {
-      labelKey: "plans",
-      href: "/pages/pricing",
-    },
+    // { href: "/pages/subscription", labelKey: "subscription" },
+    // {
+    //   labelKey: "plans",
+    //   href: "/pages/pricing",
+    // },
     // {
     //   labelKey: "knowledgeReview",
     //   href: "/pages/knowledge-review",

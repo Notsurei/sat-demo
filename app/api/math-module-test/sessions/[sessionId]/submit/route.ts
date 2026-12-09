@@ -2,11 +2,18 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma, Subject } from "@prisma/client";
+
 import { prisma } from "@/app/api/util/prisma";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
 
 interface RouteContext {
   params: Promise<{ sessionId: string }>;
 }
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
 
 const ADAPTIVE_CONFIG = {
   questionsPerModule: 22,
@@ -110,6 +117,7 @@ function diffWeight(d: string | null | undefined): number {
 function nDom(v: string | null | undefined) {
   return (v || "").toLowerCase().trim();
 }
+
 function nSub(v: string | null | undefined) {
   return (v || "default").toLowerCase().trim();
 }
@@ -187,6 +195,7 @@ function selectByBlueprint(
       selected.push(left.shift()!);
     }
   }
+
   return selected.slice(0, targetCount);
 }
 
@@ -199,11 +208,15 @@ async function fillAdaptiveM2Tx(params: {
   const { tx, examSectionId, variant, usedQuestionIds } = params;
   const target = ADAPTIVE_CONFIG.questionsPerModule;
 
+  const allowed: Array<"EASY" | "MEDIUM" | "HARD"> =
+    variant === "HARD" ? ["MEDIUM", "HARD"] : ["EASY", "MEDIUM"];
+
   const rawPool = await tx.question.findMany({
     where: {
       bankPurpose: { in: ["FULL_TEST", "MIXED"] },
       bankModule: { section: { subject: Subject.SAT_MATH } },
       id: { notIn: usedQuestionIds },
+      difficulty: { in: allowed },
     },
     select: { id: true, difficulty: true, domain: true, subtopic: true },
   });
@@ -215,14 +228,11 @@ async function fillAdaptiveM2Tx(params: {
     subtopic: q.subtopic,
   }));
 
-  const allowed = variant === "HARD" ? ["MEDIUM", "HARD"] : ["EASY", "MEDIUM"];
-  const filtered = pool.filter((q) => allowed.includes(q.difficulty));
-
-  if (filtered.length === 0) {
+  if (pool.length === 0) {
     throw new Error(`[Math Adaptive] Empty pool for ${variant}`);
   }
 
-  const primary = filtered.filter(
+  const primary = pool.filter(
     (q) => q.difficulty === (variant === "HARD" ? "HARD" : "EASY"),
   );
 
@@ -230,7 +240,7 @@ async function fillAdaptiveM2Tx(params: {
 
   if (selected.length < target) {
     const used = new Set(selected.map((q) => q.id));
-    const fallback = shuffle(filtered.filter((q) => !used.has(q.id)));
+    const fallback = shuffle(pool.filter((q) => !used.has(q.id)));
     const extra = selectByBlueprint(
       fallback,
       ADAPTIVE_CONFIG.blueprint,
@@ -266,20 +276,17 @@ async function fillAdaptiveM2Tx(params: {
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
+  const t0 = performance.now();
+
   try {
-    const userId = request.headers.get("x-user-id");
-    if (!userId) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 },
-      );
-    }
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
     const { sessionId } = await context.params;
     if (!sessionId) {
       return NextResponse.json(
         { success: false, message: "Session ID required" },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
@@ -289,7 +296,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
         ? Math.floor(body.timeSpent)
         : undefined;
 
-    /* ── FIX: query schema mới (sections[]) ── */
     const session = await prisma.mathModuleSession.findFirst({
       where: { id: sessionId, userId },
       select: {
@@ -299,16 +305,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
         sections: {
           select: {
             id: true,
-            examSectionId: true,
             status: true,
-            startedAt: true,
             examSection: {
-              select: {
-                id: true,
-                order: true,
-                duration: true,
-                moduleNumber: true,
-              },
+              select: { id: true, order: true, moduleNumber: true },
             },
           },
         },
@@ -318,18 +317,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!session) {
       return NextResponse.json(
         { success: false, message: "Session not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
     if (session.status !== "IN_PROGRESS") {
       return NextResponse.json(
         { success: false, message: "Session not active" },
-        { status: 409 },
+        { status: 409, headers: NO_STORE },
       );
     }
 
-    /* ── FIX: tìm section session hiện tại ── */
     const current = session.sections.find(
       (s) => s.examSection.order === session.currentSectionOrder,
     );
@@ -337,90 +335,147 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!current) {
       return NextResponse.json(
         { success: false, message: "Current section not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
     if (current.status === "COMPLETED") {
       return NextResponse.json(
-        { success: false, message: "Section already completed" },
-        { status: 409 },
+        {
+          success: true,
+          message: "Section already submitted",
+          data: {
+            sessionId: session.id,
+            examSectionId: current.examSection.id,
+            alreadySubmitted: true,
+          },
+        },
+        { status: 200, headers: NO_STORE },
       );
     }
 
-    /* ── Load section + answers ── */
+    const t1 = performance.now();
+    // console.log(`[MathSubmit] load session: ${(t1 - t0).toFixed(0)}ms`);
+
     const sectionSession = await prisma.mathModuleSectionSession.findUnique({
       where: { id: current.id },
-      include: {
+      select: {
+        id: true,
+        startedAt: true,
+        examSectionId: true,
         examSection: {
-          include: {
+          select: {
+            id: true,
+            title: true,
+            order: true,
+            duration: true,
+            moduleNumber: true,
+            variant: true,
             questions: {
               orderBy: { order: "asc" },
-              include: { question: { include: { options: true } } },
+              select: {
+                questionId: true,
+                question: {
+                  select: {
+                    id: true,
+                    type: true,
+                    difficulty: true,
+                    correctAnswer: true,
+                    correctTextAnswer: true,
+                    options: {
+                      select: { id: true, isCorrect: true },
+                    },
+                  },
+                },
+              },
             },
           },
         },
-        answers: true,
+        answers: {
+          select: {
+            id: true,
+            questionId: true,
+            selectedOptionId: true,
+            textAnswer: true,
+          },
+        },
       },
     });
 
     if (!sectionSession) {
       return NextResponse.json(
         { success: false, message: "Section data not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
+    const t2 = performance.now();
+    // console.log(`[MathSubmit] load section: ${(t2 - t1).toFixed(0)}ms`);
+
     const examQuestions = sectionSession.examSection.questions;
     const totalQuestions = examQuestions.length;
+
+    const answerByQid = new Map(
+      sectionSession.answers.map((a) => [a.questionId, a]),
+    );
 
     let answered = 0;
     let correct = 0;
     let earnedWeight = 0;
     let totalWeight = 0;
 
-    const results = examQuestions
-      .map((eq) => {
-        const q = eq.question;
-        const ans = sectionSession.answers.find((a) => a.questionId === q.id);
-        if (!ans) return null;
+    const correctIds: string[] = [];
+    const incorrectIds: string[] = [];
 
-        let isCorrect = false;
-        if (q.type === "MCQ" && ans.selectedOptionId) {
-          const opt = q.options.find((o) => o.id === ans.selectedOptionId);
-          isCorrect = opt?.isCorrect === true;
-        }
-        if (q.type === "GRID_IN" && ans.textAnswer) {
-          const exp = q.correctTextAnswer ?? q.correctAnswer ?? "";
-          isCorrect =
-            ans.textAnswer.trim().toLowerCase() === exp.trim().toLowerCase();
-        }
+    for (const eq of examQuestions) {
+      const q = eq.question;
+      const ans = answerByQid.get(q.id);
+      if (!ans) continue;
 
-        const wasAnswered =
-          ans.selectedOptionId !== null ||
-          (ans.textAnswer !== null && ans.textAnswer.trim() !== "");
+      let isCorrect = false;
 
-        if (wasAnswered) answered++;
-        if (isCorrect) correct++;
+      if (q.type === "MCQ" && ans.selectedOptionId) {
+        const opt = q.options.find((o) => o.id === ans.selectedOptionId);
+        isCorrect = opt?.isCorrect === true;
+      }
 
-        const w = diffWeight(q.difficulty);
-        totalWeight += w;
-        if (isCorrect) earnedWeight += w;
+      if (q.type === "GRID_IN" && ans.textAnswer) {
+        const exp = q.correctTextAnswer ?? q.correctAnswer ?? "";
+        isCorrect =
+          ans.textAnswer.trim().toLowerCase() === exp.trim().toLowerCase();
+      }
 
-        return { id: ans.id, isCorrect };
-      })
-      .filter((r): r is { id: string; isCorrect: boolean } => r !== null);
+      const wasAnswered =
+        ans.selectedOptionId !== null ||
+        (ans.textAnswer !== null && ans.textAnswer.trim() !== "");
+
+      if (wasAnswered) answered++;
+
+      if (isCorrect) {
+        correct++;
+        correctIds.push(ans.id);
+      } else {
+        incorrectIds.push(ans.id);
+      }
+
+      const w = diffWeight(q.difficulty);
+      totalWeight += w;
+      if (isCorrect) earnedWeight += w;
+    }
 
     const wrong = answered - correct;
     const skipped = totalQuestions - answered;
     const weightedPct = totalWeight > 0 ? earnedWeight / totalWeight : 0;
+
     const isM1 = sectionSession.examSection.moduleNumber === 1;
     const isHard = sectionSession.examSection.variant === "HARD";
-    const scaled = computeScaled(
+
+    const sectionScaled = computeScaled(
       correct,
       totalQuestions,
       isM1 ? false : isHard,
     );
+
     const now = new Date();
     const sectionTime =
       clientTimeSpent ??
@@ -433,29 +488,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
         0,
       );
 
-    if (results.length > 0) {
-      await Promise.all(
-        results.map((r) =>
-          prisma.mathModuleAnswer.updateMany({
-            where: {
-              id: r.id,
-              mathModuleSectionSessionId: sectionSession.id,
-            },
-            data: { isCorrect: r.isCorrect },
-          }),
-        ),
-      );
-    }
-
-    /* ── Transaction: complete + adaptive ── */
-    const txResult: TxResult = await prisma.$transaction(
-      async (tx): Promise<TxResult> => {
+    const txResult = await prisma.$transaction(
+      async (tx): Promise<TxResult | { alreadySubmitted: true }> => {
         let adaptive: AdaptiveResult | null = null;
         let nextSectionPayload: NextSectionPayload | null = null;
         let isLastModule = false;
 
-        await tx.mathModuleSectionSession.update({
-          where: { id: sectionSession.id },
+        const claim = await tx.mathModuleSectionSession.updateMany({
+          where: {
+            id: sectionSession.id,
+            status: "IN_PROGRESS",
+          },
           data: {
             status: "COMPLETED",
             completedAt: now,
@@ -464,6 +507,30 @@ export async function POST(request: NextRequest, context: RouteContext) {
             timeSpent: sectionTime,
           },
         });
+
+        if (claim.count === 0) {
+          return { alreadySubmitted: true };
+        }
+
+        if (correctIds.length > 0) {
+          await tx.mathModuleAnswer.updateMany({
+            where: {
+              mathModuleSectionSessionId: sectionSession.id,
+              id: { in: correctIds },
+            },
+            data: { isCorrect: true },
+          });
+        }
+
+        if (incorrectIds.length > 0) {
+          await tx.mathModuleAnswer.updateMany({
+            where: {
+              mathModuleSectionSessionId: sectionSession.id,
+              id: { in: incorrectIds },
+            },
+            data: { isCorrect: false },
+          });
+        }
 
         if (isM1) {
           const variant: "EASY" | "HARD" =
@@ -477,15 +544,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
             select: {
               id: true,
               examSectionId: true,
-              examSection: { select: { duration: true } },
+              examSection: {
+                select: {
+                  id: true,
+                  duration: true,
+                  title: true,
+                  order: true,
+                  moduleNumber: true,
+                },
+              },
             },
           });
 
           if (!m2) throw new Error("M2 section session not found");
 
-          const usedIds = sectionSession.examSection.questions.map(
-            (q) => q.questionId,
-          );
+          const usedIds = examQuestions.map((q) => q.questionId);
 
           const filled = await fillAdaptiveM2Tx({
             tx,
@@ -515,33 +588,18 @@ export async function POST(request: NextRequest, context: RouteContext) {
             data: { currentSectionOrder: 2, lastActivityAt: now },
           });
 
-          const m2Full = await tx.examSection.findUnique({
-            where: { id: m2.examSectionId },
-            select: {
-              id: true,
-              title: true,
-              order: true,
-              duration: true,
-              moduleNumber: true,
-              variant: true,
-              _count: { select: { questions: true } },
-            },
-          });
-
-          if (m2Full) {
-            nextSectionPayload = {
-              id: m2Full.id,
-              sectionSessionId: m2.id,
-              examSectionId: m2Full.id,
-              moduleNumber: m2Full.moduleNumber,
-              title: m2Full.title,
-              order: m2Full.order,
-              duration: m2Full.duration,
-              durationSeconds: m2Full.duration * 60,
-              variant: m2Full.variant,
-              questionCount: m2Full._count.questions,
-            };
-          }
+          nextSectionPayload = {
+            id: m2.examSectionId,
+            sectionSessionId: m2.id,
+            examSectionId: m2.examSectionId,
+            moduleNumber: m2.examSection.moduleNumber,
+            title: m2.examSection.title,
+            order: m2.examSection.order,
+            duration: m2.examSection.duration,
+            durationSeconds: m2.examSection.duration * 60,
+            variant,
+            questionCount: filled,
+          };
 
           return { adaptive, nextSectionPayload, isLastModule };
         }
@@ -552,7 +610,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
           where: { mathModuleSessionId: session.id },
           select: {
             examSection: {
-              select: { questions: { select: { questionId: true } } },
+              select: {
+                questions: { select: { questionId: true } },
+                variant: true,
+              },
             },
             answers: {
               select: {
@@ -564,12 +625,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
           },
         });
 
-        let totQ = 0,
-          totC = 0,
-          totW = 0,
-          totAns = 0;
+        let totQ = 0;
+        let totC = 0;
+        let totW = 0;
+        let totAns = 0;
+        let hasHardSection = false;
+
         for (const s of allSections) {
           totQ += s.examSection.questions.length;
+          if (s.examSection.variant === "HARD") hasHardSection = true;
+
           for (const a of s.answers) {
             const wasAnswered =
               a.selectedOptionId !== null ||
@@ -581,6 +646,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         }
 
         const totSkip = Math.max(totQ - totAns, 0);
+        const sessionScaled = computeScaled(totC, totQ, hasHardSection);
 
         await tx.mathModuleSession.update({
           where: { id: session.id },
@@ -592,54 +658,86 @@ export async function POST(request: NextRequest, context: RouteContext) {
             totalWrong: totW,
             totalSkipped: totSkip,
             rawScore: totC,
-            scaledScore: scaled,
+            scaledScore: sessionScaled,
           },
         });
 
         return { adaptive, nextSectionPayload, isLastModule };
       },
-      { timeout: 20_000 },
+      { maxWait: 10_000, timeout: 20_000 },
     );
 
-    return NextResponse.json({
-      success: true,
-      message: "Math module submitted successfully",
-      data: {
-        sessionId: session.id,
-        examId: sectionSession.examSection.id,
-        examSectionId: sectionSession.examSectionId,
-        status: "COMPLETED",
-        moduleNumber: sectionSession.examSection.moduleNumber,
-        isLastModule: txResult.isLastModule,
+    if ("alreadySubmitted" in txResult) {
+      const t3 = performance.now();
+      // console.log(
+      //   `[MathSubmit] already-submitted early return: ${(t3 - t0).toFixed(0)}ms`,
+      // );
 
-        summary: {
-          totalQuestions,
-          answeredQuestions: answered,
-          correctAnswers: correct,
-          wrongAnswers: wrong,
-          skippedAnswers: skipped,
-          accuracy:
-            answered > 0 ? Number(((correct / answered) * 100).toFixed(2)) : 0,
-          rawScore: correct,
-          scaledScore: scaled,
-          totalTimeSpent: sectionTime,
-          startedAt: sectionSession.startedAt,
-          completedAt: now,
+      return NextResponse.json(
+        {
+          success: true,
+          message: "Section already submitted",
+          data: {
+            sessionId: session.id,
+            examSectionId: sectionSession.examSectionId,
+            alreadySubmitted: true,
+          },
         },
+        { status: 200, headers: NO_STORE },
+      );
+    }
 
-        adaptive: txResult.adaptive,
-        nextSection: txResult.nextSectionPayload,
-        nextSectionId: txResult.nextSectionPayload?.sectionSessionId ?? null,
-      },
-    });
-  } catch (error) {
-    console.error("[MathSubmit] Error:", error);
+    const t3 = performance.now();
+    // console.log(`[MathSubmit] transaction: ${(t3 - t2).toFixed(0)}ms`);
+    // console.log(`[MathSubmit] TOTAL: ${(t3 - t0).toFixed(0)}ms`);
+
     return NextResponse.json(
       {
-        success: false,
-        message: error instanceof Error ? error.message : "Failed to submit",
+        success: true,
+        message: "Math module submitted successfully",
+        data: {
+          sessionId: session.id,
+          examId: sectionSession.examSection.id,
+          examSectionId: sectionSession.examSectionId,
+          status: "COMPLETED",
+          moduleNumber: sectionSession.examSection.moduleNumber,
+          isLastModule: txResult.isLastModule,
+
+          summary: {
+            totalQuestions,
+            answeredQuestions: answered,
+            correctAnswers: correct,
+            wrongAnswers: wrong,
+            skippedAnswers: skipped,
+            accuracy:
+              answered > 0
+                ? Number(((correct / answered) * 100).toFixed(2))
+                : 0,
+            rawScore: correct,
+            scaledScore: sectionScaled,
+            totalTimeSpent: sectionTime,
+            startedAt: sectionSession.startedAt,
+            completedAt: now,
+          },
+
+          adaptive: txResult.adaptive,
+          nextSection: txResult.nextSectionPayload,
+          nextSectionId: txResult.nextSectionPayload?.sectionSessionId ?? null,
+        },
       },
-      { status: 500 },
+      { status: 200, headers: NO_STORE },
+    );
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
+    console.error("[MathSubmit] Error:", error);
+    return NextResponse.json(
+      { success: false, message: "Failed to submit" },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

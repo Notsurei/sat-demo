@@ -50,7 +50,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // ✅ Lazy init — chỉ tạo client khi thực sự cần
     let dodo;
     try {
       dodo = getDodoClient();

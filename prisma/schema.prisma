@@ -12,7 +12,6 @@ model User {
   firstName          String
   lastName           String
   email              String              @unique
-  passwordHash       String
   role               UserRole            @default(USER)
   subscriptionPlan   SubscriptionPlan    @default(FREE)
   isVerified         Boolean             @default(false)
@@ -27,18 +26,19 @@ model User {
   phone              String              @default("")
   gender             Genders             @default(MALE)
   stripeCustomerId   String?             @unique
-  subscriptionStatus String?             @default("INACTIVE")
-  subscriptionId     String?             @unique
-  subscriptionEndsAt DateTime?
   dodoCustomerId     String?             @unique
+  subscriptionEndsAt DateTime?
+  subscriptionId     String?             @unique
+  subscriptionStatus String?             @default("INACTIVE")
+  passwordHash       String
   attempts           Attempt[]
   fullTestSessions   FullTestSession[]
+  mathModuleSessions MathModuleSession[]
   payments           Payment[]
   practices          Practice[]
+  rwModuleSessions   RwModuleSession[]
   smartMemories      SmartMemory[]
   subscriptions      Subscription[]
-  mathModuleSessions MathModuleSession[]
-  rwModuleSessions   RwModuleSession[]
   sessions           UserSession[]
 }
 
@@ -68,9 +68,9 @@ model QuestionBank {
   generatedAt    DateTime?
   sourceFileName String?
   totalQuestions Int                   @default(0)
-  purpose        BankPurpose           @default(MIXED)
   createdAt      DateTime              @default(now())
   updatedAt      DateTime              @updatedAt
+  purpose        BankPurpose           @default(MIXED)
   sections       QuestionBankSection[]
 
   @@index([purpose])
@@ -83,8 +83,8 @@ model QuestionBankSection {
   subject Subject?
   order   Int
   bankId  String
-  bank    QuestionBank         @relation(fields: [bankId], references: [id], onDelete: Cascade)
   modules QuestionBankModule[]
+  bank    QuestionBank         @relation(fields: [bankId], references: [id], onDelete: Cascade)
 
   @@unique([bankId, key])
   @@index([bankId, order])
@@ -100,8 +100,8 @@ model QuestionBankModule {
   order      Int
   sectionId  String
   difficulty Difficulty?
-  section    QuestionBankSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   questions  Question[]
+  section    QuestionBankSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
 
   @@unique([sectionId, key])
   @@index([sectionId, order])
@@ -120,9 +120,9 @@ model Exam {
   Attempt            Attempt[]
   sections           ExamSection[]
   testSessions       FullTestSession[]
-  Section            Section[]
   mathModuleSessions MathModuleSession[]
   rwModuleSessions   RwModuleSession[]
+  Section            Section[]
 }
 
 model ExamSection {
@@ -133,10 +133,10 @@ model ExamSection {
   order                     Int
   duration                  Int
   breakAfter                Int?
-  moduleNumber              Int                        @default(1)
-  variant                   String?
   createdAt                 DateTime                   @default(now())
   updatedAt                 DateTime                   @updatedAt
+  moduleNumber              Int                        @default(1)
+  variant                   String?
   questions                 ExamQuestion[]
   exam                      Exam                       @relation(fields: [examId], references: [id], onDelete: Cascade)
   sessions                  FullTestSectionSession[]
@@ -157,6 +157,8 @@ model FullTestSession {
   startedAt           DateTime                 @default(now())
   completedAt         DateTime?
   totalTimeSpent      Int?
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
   expiresAt           DateTime?
   lastActivityAt      DateTime                 @default(now())
   rawScore            Int?
@@ -164,8 +166,6 @@ model FullTestSession {
   totalCorrect        Int?
   totalSkipped        Int?
   totalWrong          Int?
-  createdAt           DateTime                 @default(now())
-  updatedAt           DateTime                 @updatedAt
   sections            FullTestSectionSession[]
   exam                Exam                     @relation(fields: [examId], references: [id])
   user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -265,20 +265,20 @@ model Question {
   correctTextAnswer String?
   explanation       String?
   order             Int
-  bankPurpose       BankPurpose?
   bankModuleId      String?
   groupId           String?
   passage           String?
+  bankPurpose       BankPurpose?
   ExamQuestion      ExamQuestion[]
   FullTestAnswer    FullTestAnswer[]
+  mathModuleAnswers MathModuleAnswer[]
   options           Option[]
   practiceAnswers   PracticeAnswer[]
   bankModule        QuestionBankModule? @relation(fields: [bankModuleId], references: [id])
   group             QuestionGroup?      @relation(fields: [groupId], references: [id])
+  rwModuleAnswers   RwModuleAnswer[]
   smartMemories     SmartMemory[]
   answers           UserAnswer[]
-  mathModuleAnswers MathModuleAnswer[]
-  rwModuleAnswers   RwModuleAnswer[]
 
   @@index([bankModuleId, order])
   @@index([domain, subtopic])
@@ -294,11 +294,11 @@ model Option {
   isCorrect         Boolean            @default(false)
   questionId        String
   FullTestAnswer    FullTestAnswer[]
+  mathModuleAnswers MathModuleAnswer[]
   question          Question           @relation(fields: [questionId], references: [id], onDelete: Cascade)
   practiceAnswers   PracticeAnswer[]
-  userAnswers       UserAnswer[]
-  mathModuleAnswers MathModuleAnswer[]
   rwModuleAnswers   RwModuleAnswer[]
+  userAnswers       UserAnswer[]
 }
 
 model Practice {
@@ -378,12 +378,12 @@ model Subscription {
   plan                 SubscriptionPlan
   createdAt            DateTime           @default(now())
   stripeSubscriptionId String?            @unique
-  dodoSubscriptionId   String?            @unique
   cancelAtPeriodEnd    Boolean            @default(false)
   currentPeriodEnd     DateTime?
   currentPeriodStart   DateTime?
   status               SubscriptionStatus
   updatedAt            DateTime           @updatedAt
+  dodoSubscriptionId   String?            @unique
   payments             Payment[]
   user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -403,13 +403,13 @@ model Payment {
   cardBrand          String?
   cardLast4          String?
   receiptUrl         String?
-  dodoPaymentId      String?          @unique
-  dodoSubscriptionId String?
-  dodoCustomerId     String?
-  dodoInvoiceId      String?          @unique
-  dodoRefundId       String?
   subscriptionId     String?
   updatedAt          DateTime         @updatedAt
+  dodoCustomerId     String?
+  dodoInvoiceId      String?          @unique
+  dodoPaymentId      String?          @unique
+  dodoRefundId       String?
+  dodoSubscriptionId String?
   subscription       Subscription?    @relation(fields: [subscriptionId], references: [id])
   user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -434,27 +434,26 @@ model SmartMemory {
 }
 
 model MathModuleSession {
-  id                  String                  @id @default(cuid())
+  id                  String                     @id @default(cuid())
   userId              String
-  examId              String
-  status              MathModuleSessionStatus @default(IN_PROGRESS)
-  currentSectionOrder Int                     @default(1)
-  startedAt           DateTime                @default(now())
+  status              MathModuleSessionStatus    @default(IN_PROGRESS)
+  startedAt           DateTime                   @default(now())
   completedAt         DateTime?
   expiresAt           DateTime?
-  lastActivityAt      DateTime                @default(now())
-  timeSpent           Int                     @default(0)
+  lastActivityAt      DateTime                   @default(now())
+  timeSpent           Int                        @default(0)
   totalCorrect        Int?
   totalSkipped        Int?
   totalWrong          Int?
   rawScore            Int?
   scaledScore         Int?
-  createdAt           DateTime                @default(now())
-  updatedAt           DateTime                @updatedAt
-
-  user     User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  exam     Exam                       @relation(fields: [examId], references: [id], onDelete: Cascade)
-  sections MathModuleSectionSession[]
+  createdAt           DateTime                   @default(now())
+  updatedAt           DateTime                   @updatedAt
+  currentSectionOrder Int                        @default(1)
+  examId              String
+  sections            MathModuleSectionSession[]
+  exam                Exam                       @relation(fields: [examId], references: [id], onDelete: Cascade)
+  user                User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
   @@index([examId])
@@ -471,10 +470,9 @@ model MathModuleSectionSession {
   timeSpent           Int                  @default(0)
   remainingTime       Int?
   lastActivityAt      DateTime             @default(now())
-
-  mathModuleSession MathModuleSession  @relation(fields: [mathModuleSessionId], references: [id], onDelete: Cascade)
-  examSection       ExamSection        @relation(fields: [examSectionId], references: [id], onDelete: Cascade)
-  answers           MathModuleAnswer[]
+  answers             MathModuleAnswer[]
+  examSection         ExamSection          @relation(fields: [examSectionId], references: [id], onDelete: Cascade)
+  mathModuleSession   MathModuleSession    @relation(fields: [mathModuleSessionId], references: [id], onDelete: Cascade)
 
   @@unique([mathModuleSessionId, examSectionId])
   @@index([mathModuleSessionId])
@@ -482,21 +480,20 @@ model MathModuleSectionSession {
 }
 
 model MathModuleAnswer {
-  id                         String    @id @default(cuid())
-  mathModuleSectionSessionId String
+  id                         String                   @id @default(cuid())
   questionId                 String
   selectedOptionId           String?
   textAnswer                 String?
   isCorrect                  Boolean?
-  timeSpent                  Int       @default(0)
-  isFlagged                  Boolean   @default(false)
+  timeSpent                  Int                      @default(0)
+  isFlagged                  Boolean                  @default(false)
   answeredAt                 DateTime?
-  createdAt                  DateTime  @default(now())
-  updatedAt                  DateTime  @updatedAt
-
-  mathModuleSectionSession MathModuleSectionSession @relation(fields: [mathModuleSectionSessionId], references: [id], onDelete: Cascade)
-  question                 Question                 @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  selectedOption           Option?                  @relation(fields: [selectedOptionId], references: [id])
+  createdAt                  DateTime                 @default(now())
+  updatedAt                  DateTime                 @updatedAt
+  mathModuleSectionSessionId String
+  mathModuleSectionSession   MathModuleSectionSession @relation(fields: [mathModuleSectionSessionId], references: [id], onDelete: Cascade)
+  question                   Question                 @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  selectedOption             Option?                  @relation(fields: [selectedOptionId], references: [id])
 
   @@unique([mathModuleSectionSessionId, questionId])
   @@index([mathModuleSectionSessionId])
@@ -504,27 +501,26 @@ model MathModuleAnswer {
 }
 
 model RwModuleSession {
-  id                  String                @id @default(cuid())
+  id                  String                   @id @default(cuid())
   userId              String
-  examId              String
-  status              RwModuleSessionStatus @default(IN_PROGRESS)
-  currentSectionOrder Int                   @default(1)
-  startedAt           DateTime              @default(now())
+  status              RwModuleSessionStatus    @default(IN_PROGRESS)
+  startedAt           DateTime                 @default(now())
   completedAt         DateTime?
   expiresAt           DateTime?
-  lastActivityAt      DateTime              @default(now())
-  timeSpent           Int                   @default(0)
+  lastActivityAt      DateTime                 @default(now())
+  timeSpent           Int                      @default(0)
   totalCorrect        Int?
   totalSkipped        Int?
   totalWrong          Int?
   rawScore            Int?
   scaledScore         Int?
-  createdAt           DateTime              @default(now())
-  updatedAt           DateTime              @updatedAt
-
-  user     User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  exam     Exam                     @relation(fields: [examId], references: [id], onDelete: Cascade)
-  sections RwModuleSectionSession[]
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  currentSectionOrder Int                      @default(1)
+  examId              String
+  sections            RwModuleSectionSession[]
+  exam                Exam                     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, status])
   @@index([examId])
@@ -541,9 +537,9 @@ model RwModuleSectionSession {
   timeSpent         Int                  @default(0)
   remainingTime     Int?
   lastActivityAt    DateTime             @default(now())
-  rwModuleSession   RwModuleSession      @relation(fields: [rwModuleSessionId], references: [id], onDelete: Cascade)
-  examSection       ExamSection          @relation(fields: [examSectionId], references: [id], onDelete: Cascade)
   answers           RwModuleAnswer[]
+  examSection       ExamSection          @relation(fields: [examSectionId], references: [id], onDelete: Cascade)
+  rwModuleSession   RwModuleSession      @relation(fields: [rwModuleSessionId], references: [id], onDelete: Cascade)
 
   @@unique([rwModuleSessionId, examSectionId])
   @@index([rwModuleSessionId])
@@ -552,7 +548,6 @@ model RwModuleSectionSession {
 
 model RwModuleAnswer {
   id                       String                 @id @default(cuid())
-  rwModuleSectionSessionId String
   questionId               String
   selectedOptionId         String?
   textAnswer               String?
@@ -562,8 +557,9 @@ model RwModuleAnswer {
   answeredAt               DateTime?
   createdAt                DateTime               @default(now())
   updatedAt                DateTime               @updatedAt
-  rwModuleSectionSession   RwModuleSectionSession @relation(fields: [rwModuleSectionSessionId], references: [id], onDelete: Cascade)
+  rwModuleSectionSessionId String
   question                 Question               @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  rwModuleSectionSession   RwModuleSectionSession @relation(fields: [rwModuleSectionSessionId], references: [id], onDelete: Cascade)
   selectedOption           Option?                @relation(fields: [selectedOptionId], references: [id])
 
   @@unique([rwModuleSectionSessionId, questionId])

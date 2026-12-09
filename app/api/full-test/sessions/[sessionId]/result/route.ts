@@ -1,11 +1,20 @@
 "use server";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+
 import { prisma } from "../../../../util/prisma";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
 
 interface RouteContext {
   params: Promise<{ sessionId: string }>;
 }
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
+
+const RESULTS_VISIBLE_STATUSES = new Set(["COMPLETED", "EXPIRED", "ABANDONED"]);
 
 const SAT_RW_MAX_RAW = 54;
 const SAT_MATH_MAX_RAW = 44;
@@ -112,9 +121,6 @@ const MATH_SCALE_EASY: ReadonlyArray<readonly [number, number]> = [
   [44, 630],
 ];
 
-const normalizeText = (value: string | null | undefined): string =>
-  (value ?? "").trim().toLowerCase().replace(/\s+/g, "");
-
 interface QuestionRow {
   type: string;
   correctAnswer: string | null;
@@ -127,6 +133,26 @@ interface AnswerRow {
   textAnswer: string | null;
   isCorrect: boolean | null;
 }
+
+interface QuestionForIrt {
+  difficulty: string | null;
+  isCorrect: boolean | null;
+}
+
+interface SectionSessionShape {
+  id: string;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  timeSpent: number;
+  answers: Array<{
+    questionId: string;
+    answeredAt: Date | null;
+    timeSpent: number;
+  }>;
+}
+
+const normalizeText = (value: string | null | undefined): string =>
+  (value ?? "").trim().toLowerCase().replace(/\s+/g, "");
 
 function resolveIsCorrect(
   question: QuestionRow,
@@ -174,11 +200,6 @@ function rawToScaled(
     }
   }
   return last[1];
-}
-
-interface QuestionForIrt {
-  difficulty: string | null;
-  isCorrect: boolean | null;
 }
 
 function computeIrtModifier(
@@ -231,23 +252,6 @@ function computeSubjectScaled(
   return Math.round(clamped / 10) * 10;
 }
 
-/* ─────────────────────────────────────────────────────────────
-   FALLBACK: tính xấp xỉ timeSpent khi DB có 0 (session cũ)
-   - Section: dùng completedAt - startedAt
-   - Question: dùng answeredAt - previousAnsweredAt (hoặc section.startedAt)
-   ───────────────────────────────────────────────────────────── */
-interface SectionSessionShape {
-  id: string;
-  startedAt: Date | null;
-  completedAt: Date | null;
-  timeSpent: number;
-  answers: Array<{
-    questionId: string;
-    answeredAt: Date | null;
-    timeSpent: number;
-  }>;
-}
-
 function buildQuestionTimeFallback(
   sections: SectionSessionShape[],
 ): Map<string, number> {
@@ -268,7 +272,6 @@ function buildQuestionTimeFallback(
     for (const answer of sortedAnswers) {
       const currentTime = new Date(answer.answeredAt!).getTime();
 
-      /* Nếu DB đã có timeSpent → skip, không cần fallback */
       if (answer.timeSpent && answer.timeSpent > 0) {
         previousTime = currentTime;
         continue;
@@ -281,7 +284,6 @@ function buildQuestionTimeFallback(
 
       const diff = Math.floor((currentTime - previousTime) / 1000);
 
-      /* Cap: 0 < diff < 1h (loại outlier vô lý) */
       if (diff > 0 && diff < 3600) {
         fallback.set(answer.questionId, diff);
       }
@@ -310,21 +312,16 @@ function resolveSectionTime(section: SectionSessionShape): number {
   return 0;
 }
 
-export async function GET(request: Request, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext) {
   try {
-    const userId = request.headers.get("x-user-id");
-    if (!userId) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 },
-      );
-    }
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
     const { sessionId } = await context.params;
     if (!sessionId) {
       return NextResponse.json(
         { success: false, message: "Session ID is required" },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
@@ -341,7 +338,6 @@ export async function GET(request: Request, context: RouteContext) {
         totalSkipped: true,
         rawScore: true,
         scaledScore: true,
-
         exam: {
           select: {
             id: true,
@@ -351,7 +347,6 @@ export async function GET(request: Request, context: RouteContext) {
             duration: true,
           },
         },
-
         sections: {
           orderBy: { examSection: { order: "asc" } },
           select: {
@@ -360,7 +355,6 @@ export async function GET(request: Request, context: RouteContext) {
             startedAt: true,
             completedAt: true,
             timeSpent: true,
-
             examSection: {
               select: {
                 id: true,
@@ -369,7 +363,6 @@ export async function GET(request: Request, context: RouteContext) {
                 order: true,
                 duration: true,
                 breakAfter: true,
-
                 questions: {
                   orderBy: { order: "asc" },
                   select: {
@@ -403,7 +396,6 @@ export async function GET(request: Request, context: RouteContext) {
                 },
               },
             },
-
             answers: {
               select: {
                 questionId: true,
@@ -423,11 +415,22 @@ export async function GET(request: Request, context: RouteContext) {
     if (!session) {
       return NextResponse.json(
         { success: false, message: "Session not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
-    /* ── Build fallback maps trước khi map questions ── */
+    if (!RESULTS_VISIBLE_STATUSES.has(session.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "SESSION_NOT_COMPLETED",
+          message: "Results are available after you finish the test.",
+          data: { status: session.status },
+        },
+        { status: 409, headers: NO_STORE },
+      );
+    }
+
     const questionTimeFallback = buildQuestionTimeFallback(
       session.sections as SectionSessionShape[],
     );
@@ -468,7 +471,6 @@ export async function GET(request: Request, context: RouteContext) {
             : undefined,
         );
 
-        /* ── timeSpent: ưu tiên DB, fallback từ timestamp ── */
         const dbTimeSpent = answer?.timeSpent ?? 0;
         const fallbackTimeSpent =
           questionTimeFallback.get(examQuestion.questionId) ?? 0;
@@ -545,10 +547,17 @@ export async function GET(request: Request, context: RouteContext) {
         ? Number(((correctAnswers / answeredQuestions) * 100).toFixed(2))
         : 0;
 
+    const questionsBySection = new Map<string, typeof questions>();
+    for (const q of questions) {
+      if (!questionsBySection.has(q.sectionId)) {
+        questionsBySection.set(q.sectionId, []);
+      }
+      questionsBySection.get(q.sectionId)!.push(q);
+    }
+
     const sections = session.sections.map((section) => {
-      const sectionQuestions = questions.filter(
-        (q) => q.sectionId === section.examSection.id,
-      );
+      const sectionQuestions =
+        questionsBySection.get(section.examSection.id) ?? [];
 
       const sectionTotal = sectionQuestions.length;
       const sectionAnswered = sectionQuestions.filter(
@@ -567,7 +576,6 @@ export async function GET(request: Request, context: RouteContext) {
           ? Number(((sectionCorrect / sectionAnswered) * 100).toFixed(2))
           : 0;
 
-      /* ── Section timeSpent: ưu tiên DB, fallback từ timestamp ── */
       const sectionTimeSpent = resolveSectionTime(
         section as SectionSessionShape,
       );
@@ -597,7 +605,6 @@ export async function GET(request: Request, context: RouteContext) {
       };
     });
 
-    /* ── totalTimeSpent: ưu tiên DB, fallback cộng section time ── */
     const sumSectionTime = sections.reduce(
       (sum, s) => sum + (s.timeSpent ?? 0),
       0,
@@ -618,6 +625,7 @@ export async function GET(request: Request, context: RouteContext) {
               )
             : 0;
 
+    /* 7. Difficulty + domain */
     const difficultyStats = {
       EASY: { total: 0, correct: 0, accuracy: 0 },
       MEDIUM: { total: 0, correct: 0, accuracy: 0 },
@@ -720,14 +728,16 @@ export async function GET(request: Request, context: RouteContext) {
       mathIsHard,
     );
 
-    let totalScaled: number | null = null;
+    let computedTotal: number | null = null;
     if (rwScaled !== null && mathScaled !== null) {
-      totalScaled = rwScaled + mathScaled;
+      computedTotal = rwScaled + mathScaled;
     } else if (rwScaled !== null) {
-      totalScaled = rwScaled;
+      computedTotal = rwScaled;
     } else if (mathScaled !== null) {
-      totalScaled = mathScaled;
+      computedTotal = mathScaled;
     }
+
+    const totalScaled = session.scaledScore ?? computedTotal;
 
     const scores = {
       total: totalScaled,
@@ -765,13 +775,19 @@ export async function GET(request: Request, context: RouteContext) {
           questions,
         },
       },
-      { status: 200 },
+      { status: 200, headers: NO_STORE },
     );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("GET /result error:", error);
     return NextResponse.json(
       { success: false, message: "Failed to fetch test result" },
-      { status: 500 },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

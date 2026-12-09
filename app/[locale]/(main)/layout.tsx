@@ -1,4 +1,3 @@
-// app/[locale]/(main)/layout.tsx
 "use client";
 
 import { Navbar } from "@/app/components/navbar/navbar";

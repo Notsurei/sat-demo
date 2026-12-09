@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import jwt from "jsonwebtoken";
+
 import { UnauthorizedError } from "./permission";
 
 export interface AuthUser {
@@ -9,28 +10,40 @@ export interface AuthUser {
   plan?: string;
 }
 
-export function getUserFromRequest(req: NextRequest): AuthUser {
-  const cookieToken = req.cookies.get("token")?.value;
+const COOKIE_NAME = "__Host-auth_token";
 
+export function getUserFromRequest(req: NextRequest): AuthUser {
+  const headerUserId = req.headers.get("x-user-id");
+  const headerRole = req.headers.get("x-user-role");
+
+  if (headerUserId && headerRole) {
+    return {
+      id: headerUserId,
+      role: headerRole,
+      email: req.headers.get("x-user-email") ?? undefined,
+      plan: req.headers.get("x-user-plan") ?? undefined,
+    };
+  }
+
+  const cookieToken = req.cookies.get(COOKIE_NAME)?.value;
   const authHeader = req.headers.get("authorization");
   const bearerToken = authHeader?.startsWith("Bearer ")
     ? authHeader.substring(7).trim()
     : undefined;
-
   const token = bearerToken || cookieToken;
 
   if (!token) {
     throw new UnauthorizedError("Authentication required");
   }
 
-  const JWT_SECRET = process.env.JWT_SECRET;
-  if (!JWT_SECRET) {
+  const jwtSecret = process.env.JWT_SECRET;
+  if (!jwtSecret) {
     console.error("[Auth] JWT_SECRET missing");
     throw new UnauthorizedError("Server error");
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET, {
+    const decoded = jwt.verify(token, jwtSecret, {
       algorithms: ["HS256"],
     }) as {
       userId?: string;
@@ -38,6 +51,7 @@ export function getUserFromRequest(req: NextRequest): AuthUser {
       email?: string;
       role?: string;
       plan?: string;
+      sessionId?: string;
     };
 
     const userId = decoded.userId || decoded.id;

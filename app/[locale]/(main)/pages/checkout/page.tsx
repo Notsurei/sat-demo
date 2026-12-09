@@ -1,7 +1,7 @@
 "use client";
 
 import React, { Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams} from "next/navigation";
 import { useTranslations } from "next-intl";
 import axios from "axios";
 
@@ -54,7 +54,7 @@ function CheckoutContent() {
         plan,
       });
 
-      window.location.href = data.url;
+      router.push(data.url); 
     } catch (err: any) {
       setError(err?.response?.data?.error || t("errors.checkoutFailed"));
       setLoading(false);
@@ -70,7 +70,6 @@ function CheckoutContent() {
         </Button>
 
         <div className="mt-8">
-          {/* ✅ Đổi badge từ "Stripe Checkout" → "Dodo Payments" */}
           <Chip color="default">{t("paymentBadge")}</Chip>
 
           <h1 className="mt-4 text-4xl font-bold">{t("title")}</h1>

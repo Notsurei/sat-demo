@@ -118,9 +118,8 @@ export interface ModuleReportData {
   questions: ReportQuestion[];
 }
 
-const MAX_RETRIES = 3;
-const RETRY_DELAYS_MS = [400, 900, 1500] as const;
-const ERROR_GRACE_MS = 500;
+const MAX_RETRIES = 2;
+const RETRY_DELAYS_MS = [250, 600] as const;
 
 export interface ModuleReportPageProps {
   subjectLabel: string;
@@ -142,12 +141,12 @@ export default function ModuleReportPage({
   const sessionId = params?.sessionId;
 
   const tCommon = useTranslations("moduleReportCommon");
+  const notFoundText = tCommon("notFound");
 
   const { checkAuth, isAuthenticated, isLoading } = useAuthStore();
   const [reportData, setReportData] = useState<ModuleReportData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showError, setShowError] = useState(false);
 
   useEffect(() => {
     checkAuth();
@@ -160,97 +159,78 @@ export default function ModuleReportPage({
   }, [isLoading, isAuthenticated, router]);
 
   useEffect(() => {
-    if (!error) {
-      setShowError(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowError(true), ERROR_GRACE_MS);
-    return () => clearTimeout(timer);
-  }, [error]);
-
-  useEffect(() => {
     if (!sessionId || isLoading || !isAuthenticated) return;
 
     let cancelled = false;
 
-    const fetchReportWithRetry = async () => {
+    const fetchReport = async () => {
       setLoading(true);
       setError(null);
+      setReportData(null);
 
       const url = apiPathTemplate.replace("{id}", sessionId);
-      let lastErr: any = null;
+      let lastMsg: string | null = null;
 
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         if (cancelled) return;
 
         try {
-          const response = await axios.get(url, { withCredentials: true });
+          const res = await axios.get(url, { withCredentials: true });
           if (cancelled) return;
 
-          if (response.data?.success) {
-            setReportData(response.data.data);
+          if (res.data?.success && res.data?.data) {
+            setReportData(res.data.data);
             setLoading(false);
             return;
           }
 
-          const msg =
-            response.data?.message || response.data?.error || null;
-          const isTransient =
-            !msg || /not found|expired|try again/i.test(msg);
-
-          if (isTransient && attempt < MAX_RETRIES) {
-            await new Promise((r) =>
-              setTimeout(r, RETRY_DELAYS_MS[attempt] ?? 1000),
-            );
-            continue;
-          }
-
-          if (!cancelled) {
-            setError(msg || tCommon("notFound"));
-            setLoading(false);
-          }
-          return;
+          lastMsg = res.data?.message || res.data?.error || null;
         } catch (err: any) {
-          lastErr = err;
           if (cancelled) return;
 
           const status = err.response?.status;
-          const isRetryable =
-            status === 404 ||
-            status === 408 ||
-            (status && status >= 500) ||
-            !status;
+          lastMsg =
+            err.response?.data?.message ||
+            err.response?.data?.error ||
+            null;
 
-          if (isRetryable && attempt < MAX_RETRIES) {
-            await new Promise((r) =>
-              setTimeout(r, RETRY_DELAYS_MS[attempt] ?? 1000),
-            );
-            continue;
-          }
-
-          if (!cancelled) {
-            setError(
-              err.response?.data?.message ||
-              err.response?.data?.error ||
-              tCommon("notFound"),
-            );
+          if (
+            status === 400 ||
+            status === 401 ||
+            status === 403 ||
+            status === 422
+          ) {
+            setError(lastMsg || notFoundText);
             setLoading(false);
+            return;
           }
-          return;
+        }
+
+        if (attempt < MAX_RETRIES) {
+          await new Promise((r) =>
+            setTimeout(r, RETRY_DELAYS_MS[attempt] ?? 500),
+          );
         }
       }
 
       if (!cancelled) {
-        setError(lastErr?.response?.data?.message || tCommon("notFound"));
+        setError(lastMsg || notFoundText);
         setLoading(false);
       }
     };
 
-    void fetchReportWithRetry();
+    void fetchReport();
+
     return () => {
       cancelled = true;
     };
-  }, [sessionId, isLoading, isAuthenticated, apiPathTemplate, tCommon]);
+  }, [
+    sessionId,
+    isLoading,
+    isAuthenticated,
+    apiPathTemplate,
+    notFoundText,
+  ]);
 
   const handleGoHome = () => router.push("/pages/home");
 
@@ -304,20 +284,18 @@ export default function ModuleReportPage({
     );
   }
 
-  if (showError && (error || !reportData)) {
+  if (error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-default-50 p-6 dark:bg-default-900">
         <div className="text-center">
-          <p className="mb-4 text-lg font-semibold text-danger">
-            ❌ {error || tCommon("notFound")}
-          </p>
+          <p className="mb-4 text-lg font-semibold text-danger">❌ {error}</p>
           <div className="flex justify-center gap-2">
-            <Button
+            {/* <Button
               variant="primary"
               onPress={() => window.location.reload()}
             >
               Retry
-            </Button>
+            </Button> */}
             <Button variant="outline" onPress={handleGoHome}>
               {tCommon("goHome")}
             </Button>
@@ -327,16 +305,7 @@ export default function ModuleReportPage({
     );
   }
 
-  if (!reportData) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-default-50 p-6 dark:bg-default-900">
-        <div className="flex flex-col items-center gap-4">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          <span className="text-default-500">{tCommon("loading")}</span>
-        </div>
-      </div>
-    );
-  }
+  if (!reportData) return null;
 
   const summary = reportData.summary;
   const totalTime = reportData.session.totalTimeSpent ?? 0;
@@ -576,11 +545,11 @@ export default function ModuleReportPage({
               <div
                 key={item.label}
                 className={`rounded-lg border-l-4 p-4 ${[
-                  "bg-blue-50 border-blue-500",
-                  "bg-purple-50 border-purple-500",
-                  "bg-green-50 border-green-500",
-                  "bg-orange-50 border-orange-500",
-                ][i]
+                    "bg-blue-50 border-blue-500",
+                    "bg-purple-50 border-purple-500",
+                    "bg-green-50 border-green-500",
+                    "bg-orange-50 border-orange-500",
+                  ][i]
                   }`}
               >
                 <p className="text-xs font-semibold text-gray-600 dark:text-gray-400">
@@ -723,12 +692,12 @@ export default function ModuleReportPage({
                 <div className="h-3 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
                   <div
                     className={`h-full bg-gradient-to-r ${domain.accuracy >= 80
-                      ? "from-green-400 to-emerald-500"
-                      : domain.accuracy >= 60
-                        ? "from-blue-400 to-cyan-500"
-                        : domain.accuracy >= 40
-                          ? "from-yellow-400 to-amber-500"
-                          : "from-red-400 to-pink-500"
+                        ? "from-green-400 to-emerald-500"
+                        : domain.accuracy >= 60
+                          ? "from-blue-400 to-cyan-500"
+                          : domain.accuracy >= 40
+                            ? "from-yellow-400 to-amber-500"
+                            : "from-red-400 to-pink-500"
                       }`}
                     style={{ width: `${Math.min(100, domain.accuracy)}%` }}
                   />
@@ -843,12 +812,12 @@ export default function ModuleReportPage({
                             <div
                               key={option.id}
                               className={`flex flex-col gap-1 rounded-lg border p-3 text-sm ${isSelected && isCorrect
-                                ? "border-green-500 bg-green-50"
-                                : isSelected && !isCorrect
-                                  ? "border-red-500 bg-red-50"
-                                  : !isSelected && isCorrect
-                                    ? "border-green-300 bg-green-50/50"
-                                    : "border-gray-200"
+                                  ? "border-green-500 bg-green-50"
+                                  : isSelected && !isCorrect
+                                    ? "border-red-500 bg-red-50"
+                                    : !isSelected && isCorrect
+                                      ? "border-green-300 bg-green-50/50"
+                                      : "border-gray-200"
                                 }`}
                             >
                               <div className="flex items-start gap-2">
@@ -882,10 +851,10 @@ export default function ModuleReportPage({
                     <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                       <div
                         className={`rounded-lg border-2 p-3 ${question.isCorrect === true
-                          ? "border-green-200 bg-green-50"
-                          : question.isCorrect === false
-                            ? "border-red-200 bg-red-50"
-                            : "border-yellow-200 bg-yellow-50"
+                            ? "border-green-200 bg-green-50"
+                            : question.isCorrect === false
+                              ? "border-red-200 bg-red-50"
+                              : "border-yellow-200 bg-yellow-50"
                           }`}
                       >
                         <p className="text-xs font-bold uppercase text-gray-500">

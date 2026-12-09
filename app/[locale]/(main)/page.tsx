@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import { title, subtitle } from "@/app/components/primitives";
 import { useAuthStore } from "@/zustand/auth-store";
 import { useRouter } from "@/i18n/navigation";
-import AuthModal from "@/app/components/modal-button/auth-modal";
+import AuthModal from "@/app/components/forms/auth-modal";
 
 const TRUST_BADGE_KEYS = [
   "realisticTestFormat",
@@ -282,7 +282,7 @@ export default function Landing() {
         </div>
       </div>
 
-      <AuthModal />
+      {/* <AuthModal /> */}
     </section>
   );
 }

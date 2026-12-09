@@ -24,8 +24,8 @@ interface FullTestMainProps {
   prompt: string;
   type: "MCQ" | "GRID_IN";
   options?: Option[];
-  selectedOption?: string;
-  textAnswer?: string;
+  selectedOption?: string | null;
+  textAnswer?: string | null;
   flagged?: boolean;
   onOptionSelect: (optionId: string) => void;
   onTextChange: (value: string) => void;

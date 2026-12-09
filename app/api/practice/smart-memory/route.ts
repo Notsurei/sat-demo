@@ -1,14 +1,13 @@
 "use server";
 
-import { NextResponse } from "next/server";
-import { headers } from "next/headers";
+import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/app/api/util/prisma";
+import { getUserFromRequest } from "../../util/auth";
 
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
   try {
-    const h = await headers();
-
-    const userId = h.get("x-user-id");
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
     if (!userId) {
       return NextResponse.json(

@@ -130,7 +130,6 @@ export default function ResetPasswordPage() {
 
         {!verified ? (
           <>
-            {/* STEP 1: OTP VERIFICATION */}
 
             <div className="mb-8 text-center">
               <h1 className="text-3xl font-bold leading-tight">
@@ -176,8 +175,6 @@ export default function ResetPasswordPage() {
               {t("verify.resendPrompt")}
             </Button>
 
-            {/* RESEND OTP MODAL */}
-
             <Modal
               isOpen={isResendOpen}
               onOpenChange={setIsResendOpen}
@@ -206,8 +203,6 @@ export default function ResetPasswordPage() {
           </>
         ) : (
           <>
-            {/* STEP 2: RESET PASSWORD */}
-
             <div className="mb-8 text-center">
               <h1 className="text-3xl font-bold leading-tight">
                 {t("createPassword.title")}

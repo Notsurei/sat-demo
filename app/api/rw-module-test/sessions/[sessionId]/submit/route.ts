@@ -1,12 +1,19 @@
 "use server";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { Prisma, Subject } from "@prisma/client";
+
 import { prisma } from "../../../../util/prisma";
-import { Subject } from "@prisma/client";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
 
 interface RouteContext {
   params: Promise<{ sessionId: string }>;
 }
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
 
 const ADAPTIVE_CONFIG = {
   questionsPerModule: 27,
@@ -78,6 +85,21 @@ const RW_SCALE_EASY: ReadonlyArray<readonly [number, number]> = [
   [54, 650],
 ];
 
+type TxResult =
+  | {
+    alreadySubmitted: true;
+  }
+  | {
+    alreadySubmitted: false;
+    completedAt: Date;
+    adaptive: {
+      variant: "EASY" | "HARD";
+      weightedPct: number;
+      filledCount: number;
+      nextSectionId: string;
+    } | null;
+  };
+
 function diffWeight(difficulty: string | null | undefined): number {
   const s = (difficulty || "medium").trim().toLowerCase();
   if (s === "easy") return 1;
@@ -109,7 +131,6 @@ function rawToScaled(
   if (raw <= table[0][0]) return table[0][1];
   const last = table[table.length - 1];
   if (raw >= last[0]) return last[1];
-
   for (let i = 1; i < table.length; i++) {
     if (raw <= table[i][0]) {
       const [x0, y0] = table[i - 1];
@@ -199,7 +220,7 @@ function sortRwForDisplay(qs: QuestionStub[]): QuestionStub[] {
 }
 
 async function fillAdaptiveM2Tx(params: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   examSectionId: string;
   variant: "EASY" | "HARD";
   usedQuestionIds: string[];
@@ -225,34 +246,22 @@ async function fillAdaptiveM2Tx(params: {
     },
   })) as QuestionStub[];
 
-  console.info("[RW Adaptive] Pool check", {
-    variant,
-    poolSize: pool.length,
-    targetCount,
-    hasEnough: pool.length >= targetCount,
-    usedCount: usedQuestionIds.length,
-  });
-
   if (pool.length === 0) {
-    throw new Error(
-      `[RW Adaptive] Empty pool for variant ${variant}. Check bankPurpose / bankModule filters.`,
-    );
+    throw new Error(`[RW Adaptive] Empty pool for variant ${variant}`);
   }
 
   const primaryDifficulty = variant === "HARD" ? "HARD" : "EASY";
   const primaryPool = pool.filter((q) => q.difficulty === primaryDifficulty);
 
   let selected = selectByBlueprint(
-    primaryPool as QuestionStub[],
+    primaryPool,
     ADAPTIVE_CONFIG.blueprint,
     targetCount,
   );
 
   if (selected.length < targetCount) {
     const usedIds = new Set(selected.map((q) => q.id));
-    const fallbackPool = shuffle(
-      pool.filter((q) => !usedIds.has(q.id)),
-    ) as QuestionStub[];
+    const fallbackPool = shuffle(pool.filter((q) => !usedIds.has(q.id)));
 
     const extra = selectByBlueprint(
       fallbackPool,
@@ -288,51 +297,34 @@ async function fillAdaptiveM2Tx(params: {
     data: { variant },
   });
 
-  console.info("[RW Adaptive] Fill result", {
-    examSectionId,
-    variant,
-    requestedCount: targetCount,
-    filledCount: selected.length,
-    isShort: selected.length < targetCount,
-  });
-
   return selected.length;
 }
 
-export async function POST(request: Request, context: RouteContext) {
-  try {
-    const userId = request.headers.get("x-user-id");
+export async function POST(request: NextRequest, context: RouteContext) {
+  // const t0 = performance.now();
 
-    if (!userId) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 },
-      );
-    }
+  try {
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
     const { sessionId } = await context.params;
-
     if (!sessionId) {
       return NextResponse.json(
         { success: false, message: "Session ID is required" },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
-    // ✅ FIX: Query RwModuleSectionSession (không phải RwModuleSession)
-    // sessionId trong URL là RwModuleSectionSession.id
     const sectionSession = await prisma.rwModuleSectionSession.findFirst({
       where: {
         id: sessionId,
-        rwModuleSession: { userId }, // verify ownership qua parent
+        rwModuleSession: { userId },
       },
       select: {
         id: true,
         status: true,
         startedAt: true,
-        completedAt: true,
-        examSectionId: true, // ✅ có trên RwModuleSectionSession
-
+        examSectionId: true,
         examSection: {
           select: {
             id: true,
@@ -343,23 +335,17 @@ export async function POST(request: Request, context: RouteContext) {
             moduleNumber: true,
             variant: true,
             title: true,
-
             questions: {
               select: {
                 questionId: true,
                 question: {
-                  select: {
-                    id: true,
-                    difficulty: true,
-                  },
+                  select: { id: true, difficulty: true },
                 },
               },
             },
           },
         },
-
         answers: {
-          // ✅ có trên RwModuleSectionSession
           select: {
             questionId: true,
             selectedOptionId: true,
@@ -367,7 +353,6 @@ export async function POST(request: Request, context: RouteContext) {
             isCorrect: true,
           },
         },
-
         rwModuleSession: {
           select: {
             id: true,
@@ -385,7 +370,7 @@ export async function POST(request: Request, context: RouteContext) {
     if (!sectionSession) {
       return NextResponse.json(
         { success: false, message: "Session not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
 
@@ -395,55 +380,68 @@ export async function POST(request: Request, context: RouteContext) {
           success: false,
           message: "This session is not an RW module session",
         },
-        { status: 400 },
+        { status: 400, headers: NO_STORE },
       );
     }
 
     if (sectionSession.status === "COMPLETED") {
       return NextResponse.json(
-        { success: false, message: "This module has already been submitted" },
-        { status: 409 },
+        {
+          success: true,
+          message: "Section already submitted",
+          data: {
+            sessionId: sectionSession.rwModuleSession.id,
+            sectionSessionId: sectionSession.id,
+            examSectionId: sectionSession.examSectionId,
+            alreadySubmitted: true,
+          },
+        },
+        { status: 200, headers: NO_STORE },
       );
     }
 
     if (sectionSession.status !== "IN_PROGRESS") {
       return NextResponse.json(
         { success: false, message: "This session cannot be submitted" },
-        { status: 409 },
+        { status: 409, headers: NO_STORE },
       );
     }
+
+    // const t1 = performance.now();
+    // console.log(`[RwSubmit] load: ${(t1 - t0).toFixed(0)}ms`);
 
     const allAnswers = sectionSession.answers;
     const totalQuestions = sectionSession.examSection.questions.length;
 
-    const answeredAnswers = allAnswers.filter(
-      (a) =>
+    const answerByQid = new Map(allAnswers.map((a) => [a.questionId, a]));
+
+    let answeredCount = 0;
+    let correctCount = 0;
+    let wrongCount = 0;
+
+    for (const a of allAnswers) {
+      const wasAnswered =
         a.selectedOptionId !== null ||
-        (a.textAnswer !== null && a.textAnswer.trim() !== ""),
-    );
+        (a.textAnswer !== null && a.textAnswer.trim() !== "");
+      if (wasAnswered) answeredCount++;
+      if (a.isCorrect === true) correctCount++;
+      else if (a.isCorrect === false) wrongCount++;
+    }
 
-    const correctAnswers = allAnswers.filter(
-      (a) => a.isCorrect === true,
-    ).length;
-
-    const wrongAnswers = allAnswers.filter((a) => a.isCorrect === false).length;
-
-    const skippedAnswers = Math.max(totalQuestions - answeredAnswers.length, 0);
-
-    const rawScore = correctAnswers;
+    const skippedAnswers = Math.max(totalQuestions - answeredCount, 0);
+    const rawScore = correctCount;
 
     const now = new Date();
     const startMs = sectionSession.startedAt?.getTime() ?? now.getTime();
     const timeSpent = Math.max(Math.floor((now.getTime() - startMs) / 1000), 0);
 
     const isM1 = sectionSession.examSection.moduleNumber === 1;
-
     const currentVariantIsHard =
       sectionSession.examSection.variant === "HARD" ||
       sectionSession.examSection.title.toLowerCase().includes("hard");
 
-    const scaledScore = computeScaled(
-      correctAnswers,
+    const sectionScaled = computeScaled(
+      correctCount,
       totalQuestions,
       isM1 ? false : currentVariantIsHard,
     );
@@ -453,23 +451,25 @@ export async function POST(request: Request, context: RouteContext) {
       let earned = 0;
       let total = 0;
 
-      sectionSession.examSection.questions.forEach((eq) => {
-        const answer = allAnswers.find((a) => a.questionId === eq.questionId);
-        if (!answer) return;
+      for (const eq of sectionSession.examSection.questions) {
+        const answer = answerByQid.get(eq.questionId);
+        if (!answer) continue;
 
         const w = diffWeight(eq.question.difficulty);
         total += w;
         if (answer.isCorrect === true) earned += w;
-      });
+      }
 
       weightedPct = total > 0 ? earned / total : 0;
     }
 
-    const transactionResult = await prisma.$transaction(
-      async (tx) => {
-        // ✅ Update section session, không phải module session
-        const updatedSection = await tx.rwModuleSectionSession.update({
-          where: { id: sectionSession.id },
+    const txResult: TxResult = await prisma.$transaction(
+      async (tx): Promise<TxResult> => {
+        const claim = await tx.rwModuleSectionSession.updateMany({
+          where: {
+            id: sectionSession.id,
+            status: "IN_PROGRESS",
+          },
           data: {
             status: "COMPLETED",
             completedAt: now,
@@ -477,36 +477,91 @@ export async function POST(request: Request, context: RouteContext) {
           },
         });
 
-        // ✅ Update parent module session
-        // scaledScore/rawScore tạm lưu trên parent (vì section không có field score)
-        const parentUpdate: Record<string, unknown> = {
-          scaledScore,
-          rawScore,
-          totalCorrect: correctAnswers,
-          totalWrong: wrongAnswers,
-          totalSkipped: skippedAnswers,
-          lastActivityAt: now,
-        };
+        if (claim.count === 0) {
+          return { alreadySubmitted: true };
+        }
 
         if (!isM1) {
-          // M2 xong → module COMPLETED
-          parentUpdate.status = "COMPLETED";
-          parentUpdate.completedAt = now;
-        } else {
-          // M1 xong → chuyển sang M2
-          parentUpdate.currentSectionOrder = 2;
+          const allSections = await tx.rwModuleSectionSession.findMany({
+            where: { rwModuleSessionId: sectionSession.rwModuleSession.id },
+            select: {
+              examSection: {
+                select: {
+                  questions: { select: { questionId: true } },
+                  variant: true,
+                  title: true,
+                },
+              },
+              answers: {
+                select: {
+                  selectedOptionId: true,
+                  textAnswer: true,
+                  isCorrect: true,
+                },
+              },
+            },
+          });
+
+          let combinedTotal = 0;
+          let combinedCorrect = 0;
+          let combinedWrong = 0;
+          let combinedAnswered = 0;
+          let hasHardSection = false;
+
+          for (const s of allSections) {
+            combinedTotal += s.examSection.questions.length;
+            if (
+              s.examSection.variant === "HARD" ||
+              s.examSection.title.toLowerCase().includes("hard")
+            ) {
+              hasHardSection = true;
+            }
+            for (const a of s.answers) {
+              const wasAnswered =
+                a.selectedOptionId !== null ||
+                (a.textAnswer !== null && a.textAnswer.trim() !== "");
+              if (wasAnswered) combinedAnswered++;
+              if (a.isCorrect === true) combinedCorrect++;
+              else if (a.isCorrect === false) combinedWrong++;
+            }
+          }
+
+          const combinedSkipped = Math.max(combinedTotal - combinedAnswered, 0);
+          const combinedScaled = computeScaled(
+            combinedCorrect,
+            combinedTotal,
+            hasHardSection,
+          );
+
+          await tx.rwModuleSession.update({
+            where: { id: sectionSession.rwModuleSession.id },
+            data: {
+              status: "COMPLETED",
+              completedAt: now,
+              lastActivityAt: now,
+              scaledScore: combinedScaled,
+              rawScore: combinedCorrect,
+              totalCorrect: combinedCorrect,
+              totalWrong: combinedWrong,
+              totalSkipped: combinedSkipped,
+            },
+          });
+
+          return {
+            alreadySubmitted: false,
+            completedAt: now,
+            adaptive: null,
+          };
         }
 
         await tx.rwModuleSession.update({
           where: { id: sectionSession.rwModuleSession.id },
-          data: parentUpdate,
+          data: {
+            currentSectionOrder: 2,
+            lastActivityAt: now,
+          },
         });
 
-        if (!isM1) {
-          return { section: updatedSection, adaptive: null };
-        }
-
-        // Adaptive: fill M2
         const variant: "EASY" | "HARD" =
           weightedPct >= ADAPTIVE_CONFIG.weightedThreshold ? "HARD" : "EASY";
 
@@ -529,12 +584,12 @@ export async function POST(request: Request, context: RouteContext) {
             orderBy: { order: "asc" },
             select: { id: true },
           });
-          console.warn("[RW Adaptive] M2 found via order fallback");
+          // console.warn("[RW Adaptive] M2 found via order fallback");
         }
 
         if (!m2Section) {
           throw new Error(
-            `M2 section not found for exam ${sectionSession.examSection.examId}. Generate route có tạo M2 không?`,
+            `M2 section not found for exam ${sectionSession.examSection.examId}`,
           );
         }
 
@@ -549,7 +604,7 @@ export async function POST(request: Request, context: RouteContext) {
           usedQuestionIds,
         });
 
-        console.info("[RW Adaptive] M2 filled successfully", {
+        console.info("[RW Adaptive] M2 filled", {
           variant,
           weightedPct: weightedPct.toFixed(4),
           filledCount,
@@ -558,7 +613,8 @@ export async function POST(request: Request, context: RouteContext) {
         });
 
         return {
-          section: updatedSection,
+          alreadySubmitted: false,
+          completedAt: now,
           adaptive: {
             variant,
             weightedPct: Number(weightedPct.toFixed(4)),
@@ -570,64 +626,73 @@ export async function POST(request: Request, context: RouteContext) {
       { maxWait: 10_000, timeout: 20_000 },
     );
 
-    const completedSection = transactionResult.section;
-    const adaptive = transactionResult.adaptive;
+    // const t3 = performance.now();
+    // console.log(`[RwSubmit] transaction: ${(t3 - t1).toFixed(0)}ms`);
+    // console.log(`[RwSubmit] TOTAL: ${(t3 - t0).toFixed(0)}ms`);
+
+    if (txResult.alreadySubmitted) {
+      return NextResponse.json(
+        {
+          success: true,
+          message: "Section already submitted",
+          data: {
+            sessionId: sectionSession.rwModuleSession.id,
+            sectionSessionId: sectionSession.id,
+            examSectionId: sectionSession.examSectionId,
+            alreadySubmitted: true,
+          },
+        },
+        { status: 200, headers: NO_STORE },
+      );
+    }
 
     return NextResponse.json(
       {
         success: true,
         message: "RW module submitted successfully",
-
         data: {
-          // ✅ sessionId giờ là parent id, sectionSessionId là của section
           sessionId: sectionSession.rwModuleSession.id,
-          sectionSessionId: completedSection.id,
-
+          sectionSessionId: sectionSession.id,
           examId: sectionSession.examSection.examId,
           examSectionId: sectionSession.examSectionId,
-          status: completedSection.status,
-
+          status: "COMPLETED",
           moduleNumber: sectionSession.examSection.moduleNumber,
           isLastModule: !isM1,
 
           summary: {
             totalQuestions,
-            answeredQuestions: answeredAnswers.length,
-            correctAnswers,
-            wrongAnswers,
+            answeredQuestions: answeredCount,
+            correctAnswers: correctCount,
+            wrongAnswers: wrongCount,
             skippedAnswers,
             accuracy:
-              answeredAnswers.length > 0
-                ? Number(
-                    ((correctAnswers / answeredAnswers.length) * 100).toFixed(
-                      2,
-                    ),
-                  )
+              answeredCount > 0
+                ? Number(((correctCount / answeredCount) * 100).toFixed(2))
                 : 0,
             rawScore,
-            scaledScore,
-
+            scaledScore: sectionScaled,
             totalTimeSpent: timeSpent,
             startedAt: sectionSession.startedAt,
-            completedAt: completedSection.completedAt,
+            completedAt: txResult.completedAt,
           },
 
-          adaptive,
-          nextSectionId: adaptive?.nextSectionId ?? null,
+          adaptive: txResult.adaptive,
+          nextSectionId: txResult.adaptive?.nextSectionId ?? null,
         },
       },
-      { status: 200 },
+      { status: 200, headers: NO_STORE },
     );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("POST /api/rw-module/[sessionId]/submit error:", error);
-
     return NextResponse.json(
-      {
-        success: false,
-        message:
-          error instanceof Error ? error.message : "Failed to submit RW module",
-      },
-      { status: 500 },
+      { success: false, message: "Failed to submit RW module" },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

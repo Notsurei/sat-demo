@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 
 import { useAuthStore } from "@/zustand/auth-store";
 
-import { useRouter } from "@/i18n/navigation";
+import { useRouter } from "next/navigation";
 import FullTestHistorySummary from "./components/full-test-history-summary";
 import FullTestHistoryList from "./components/full-test-history-list";
 
@@ -184,15 +184,17 @@ export default function FullTestHistoryPage() {
                 test.status === "IN_PROGRESS" ||
                 test.status === "BREAK"
               ) {
-                router.push(
-                  `/full-test/${test.examId}/session/${test.id}`,
-                );
+                console.log("FULL TEST OBJECT:", test);
+                console.log("URL:", `/full-test/${test.examId}/session/${test.id}`);
+                router.push(`/full-test/${test.examId}/session/${test.id}`);
                 return;
               }
 
               if (test.status === "COMPLETED") {
                 router.push(`/pages/full-test-report/${test.id}`);
               }
+
+
             }}
           />
         </section>

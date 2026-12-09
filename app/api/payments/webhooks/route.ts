@@ -5,7 +5,6 @@ import { prisma } from "@/app/api/util/prisma";
 
 export const runtime = "nodejs";
 
-// ✅ Lazy init — không chạy lúc build
 function getDodoClient(): DodoPayments {
   const apiKey = process.env.DODO_API_KEY;
   const webhookSecret = process.env.DODO_WEBHOOK_SECRET;
@@ -258,7 +257,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // ✅ Lazy init trong handler — không còn throw lúc build
     const dodo = getDodoClient();
 
     let event;

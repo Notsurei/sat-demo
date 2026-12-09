@@ -397,7 +397,8 @@
       "noVerified": "Didn't receive verification email? Resend",
       "signInSomewhere": "Account signed in elsewhere",
       "signInFromAnotherDevice": "Your account was signed in on another device. For security, this session has been signed out.",
-      "signInAgain": "Sign in again"
+      "signInAgain": "Sign in again",
+      "googleLogin": "Sign in with Google"
     },
 
     "signUp": {
@@ -552,6 +553,9 @@
     "startingButton": "Starting...",
 
     "toast": {
+      "notEnoughQuestionsTitle": "Not enough questions",
+      "notEnoughQuestionsDescription": "Only {available} questions match your filters, but you requested {requested}. Reduce the number of questions or loosen the filters.",
+      "useAvailableButton": "Use {count} questions",
       "subjectRequiredTitle": "Please select a subject",
       "subjectRequiredDescription": "Cannot start practice without selecting a subject",
       "okButton": "OK",
@@ -928,7 +932,7 @@
           "expired": "Expired"
         },
         "buttons": {
-          "continue": "Continue Test",
+          "continue": "Retry and continue Test",
           "viewReport": "View Report"
         }
       }

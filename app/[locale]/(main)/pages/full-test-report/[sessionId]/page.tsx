@@ -14,9 +14,6 @@ import ProgressBar from "@/app/components/progress-bar/progress-bar";
 import { useAuthStore } from "@/zustand/auth-store";
 import { useRouter } from "@/i18n/navigation";
 
-/* ─────────────────────────────────────────────────────────────
-   Types
-   ───────────────────────────────────────────────────────────── */
 interface AnswerDisplay {
   id?: string | null;
   label?: string | null;
@@ -132,12 +129,8 @@ interface FullTestReportData {
   questions: ReportQuestion[];
 }
 
-/* ─────────────────────────────────────────────────────────────
-   Constants — SAT scaling
-   ───────────────────────────────────────────────────────────── */
 const SAT_SECTION_MIN = 200;
 const SAT_SECTION_MAX = 800;
-const SAT_TOTAL_MIN = 400;
 const SAT_TOTAL_MAX = 1600;
 
 const SAT_RW_MAX_RAW = 54;
@@ -171,9 +164,6 @@ const MATH_SCALE_EASY: ReadonlyArray<readonly [number, number]> = [
   [36, 560], [38, 575], [40, 590], [42, 610], [44, 630],
 ];
 
-/* ─────────────────────────────────────────────────────────────
-   Helpers
-   ───────────────────────────────────────────────────────────── */
 const isRwSubject = (subject?: string | null) => {
   const s = (subject ?? "").toUpperCase();
   return s === "SAT_RW" || s.includes("RW") || s.includes("READING");
@@ -205,7 +195,6 @@ interface SectionAggregate {
   accuracy: number;
 }
 
-/** FIX: recount answered từ questions thay vì tin section.answered từ backend */
 const aggregateSections = (sections: SectionStat[]): SectionAggregate => {
   const total = sections.reduce((sum, s) => sum + s.total, 0);
   const correct = sections.reduce((sum, s) => sum + s.correct, 0);
@@ -265,15 +254,14 @@ const computeSectionScaled = (
   return Math.round(clamped / 10) * 10;
 };
 
-/* ─────────────────────────────────────────────────────────────
-   Page
-   ───────────────────────────────────────────────────────────── */
 export default function FullTestReportPage() {
   const params = useParams<{ testId: string; sessionId: string }>();
   const router = useRouter();
   const sessionId = params?.sessionId;
 
   const t = useTranslations("fullTestReport");
+
+  const notFoundText = t("notFound");
 
   const { checkAuth, isAuthenticated, isLoading } = useAuthStore();
   const [reportData, setReportData] = useState<FullTestReportData | null>(null);
@@ -293,13 +281,13 @@ export default function FullTestReportPage() {
   useEffect(() => {
     if (!sessionId || isLoading || !isAuthenticated) return;
 
+    setLoading(true);
+    setError(null);
+
     let cancelled = false;
 
     const fetchReport = async () => {
       try {
-        setLoading(true);
-        setError(null);
-
         const response = await axios.get(
           `/api/full-test/sessions/${sessionId}/result`,
           { withCredentials: true },
@@ -307,13 +295,13 @@ export default function FullTestReportPage() {
 
         if (cancelled) return;
 
-        if (response.data?.success) {
+        if (response.data?.success && response.data?.data) {
           setReportData(response.data.data);
         } else {
           setError(
             response.data?.message ||
             response.data?.error ||
-            t("notFound"),
+            notFoundText,
           );
         }
       } catch (err: any) {
@@ -321,7 +309,7 @@ export default function FullTestReportPage() {
         setError(
           err.response?.data?.message ||
           err.response?.data?.error ||
-          t("notFound"),
+          notFoundText,
         );
       } finally {
         if (!cancelled) setLoading(false);
@@ -333,7 +321,7 @@ export default function FullTestReportPage() {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, isLoading, isAuthenticated, t]);
+  }, [sessionId, isLoading, isAuthenticated, notFoundText]);
 
   const handleGoHome = () => {
     router.push("/pages/home");
@@ -347,7 +335,6 @@ export default function FullTestReportPage() {
     return `${remainingSeconds}s`;
   };
 
-  /** FIX: lookup từ options nếu answer chỉ có id */
   const getAnswerText = (
     answer: AnswerDisplay | null | undefined,
     options?: OptionDisplay[],
@@ -403,7 +390,6 @@ export default function FullTestReportPage() {
     }
   };
 
-  /** FIX: nếu đã trả lời nhưng isCorrect null → "Answered" thay vì "Skipped" */
   const getQuestionStatus = (question: ReportQuestion) => {
     if (question.isCorrect === true) {
       return {
@@ -435,7 +421,7 @@ export default function FullTestReportPage() {
     return t("questionReview.questionTypes.TEXT");
   };
 
-  if (loading) {
+  if (loading || (!reportData && !error)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-default-50 p-6 dark:bg-default-900">
         <div className="flex flex-col items-center gap-4">
@@ -446,13 +432,11 @@ export default function FullTestReportPage() {
     );
   }
 
-  if (error || !reportData) {
+  if (error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-default-50 p-6 dark:bg-default-900">
         <div className="text-center">
-          <p className="mb-4 text-lg font-semibold text-danger">
-            ❌ {error || t("notFound")}
-          </p>
+          <p className="mb-4 text-lg font-semibold text-danger">❌ {error}</p>
           <Button variant="primary" onPress={handleGoHome}>
             {t("goHome")}
           </Button>
@@ -461,13 +445,13 @@ export default function FullTestReportPage() {
     );
   }
 
+  if (!reportData) return null;
+
   const questions = reportData.questions;
   const totalTime = reportData.session.totalTimeSpent ?? 0;
 
-  /* FIX: tính lại answered/correct/skipped từ questions */
   const answeredQs = questions.filter(isQuestionAnswered);
   const correctQs = questions.filter((q) => q.isCorrect === true);
-  const wrongQs = questions.filter((q) => q.isCorrect === false);
   const unansweredQs = questions.filter((q) => !isQuestionAnswered(q));
 
   const accuracyValue =
@@ -536,7 +520,6 @@ export default function FullTestReportPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 p-4 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 md:p-8">
       <div className="mx-auto max-w-6xl">
-        {/* Header */}
         <div className="mb-8 flex animate-fade-in flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex-1">
             <h1 className="bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 bg-clip-text text-3xl font-bold text-transparent md:text-5xl">
@@ -556,7 +539,6 @@ export default function FullTestReportPage() {
           </Button>
         </div>
 
-        {/* Summary cards */}
         <div className="mb-8 grid animate-fade-in-up grid-cols-1 gap-4 md:grid-cols-4">
           {[
             {
@@ -618,7 +600,6 @@ export default function FullTestReportPage() {
           ))}
         </div>
 
-        {/* Overall */}
         <div className="mb-8 animate-fade-in-up rounded-2xl border border-gray-200 bg-white p-6 shadow-lg dark:border-gray-700 dark:bg-gray-800">
           <div className="mb-6 flex flex-col items-center justify-between gap-6 md:flex-row">
             <div>
@@ -702,7 +683,6 @@ export default function FullTestReportPage() {
           </div>
         </div>
 
-        {/* Module scores */}
         <div className="mb-8 animate-fade-in-up rounded-2xl border border-gray-200 bg-white p-6 shadow-lg dark:border-gray-700 dark:bg-gray-800">
           <h2 className="mb-2 text-2xl font-bold text-gray-800 dark:text-white">
             {t("moduleScores.title")}
@@ -712,7 +692,6 @@ export default function FullTestReportPage() {
           </p>
 
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {/* R&W CARD */}
             <div className="rounded-xl border-2 border-blue-200 bg-gradient-to-br from-blue-50 to-cyan-50 p-5 dark:border-blue-800 dark:from-blue-900/20 dark:to-cyan-900/20">
               <div className="mb-4 flex items-center justify-between">
                 <span className="text-lg font-bold text-gray-800 dark:text-white">
@@ -879,7 +858,7 @@ export default function FullTestReportPage() {
           </div>
         </div>
 
-        {/* FULL TEST INFORMATION — FIX: dùng số đã recount */}
+        {/* FULL TEST INFORMATION */}
         <div className="mb-8 animate-fade-in-up rounded-2xl border border-gray-200 bg-white p-6 shadow-lg dark:border-gray-700 dark:bg-gray-800">
           <h2 className="mb-4 text-2xl font-bold text-gray-800 dark:text-white">
             {t("info.title")}
@@ -924,7 +903,7 @@ export default function FullTestReportPage() {
           </div>
         </div>
 
-        {/* By section — FIX: dùng aggregateSections đã recount */}
+        {/* By section */}
         <div className="mb-8 animate-fade-in-up rounded-2xl border border-gray-200 bg-white p-6 shadow-lg dark:border-gray-700 dark:bg-gray-800">
           <h2 className="mb-6 text-2xl font-bold text-gray-800 dark:text-white">
             {t("bySection.title")}

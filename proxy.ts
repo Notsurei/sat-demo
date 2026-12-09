@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verify } from "jsonwebtoken";
+import { verify, JwtPayload } from "jsonwebtoken";
 import createIntlMiddleware from "next-intl/middleware";
 
 import { prisma } from "@/app/api/util/prisma";
 import { routing } from "./i18n/routing";
 
-const PUBLIC_ROUTES = [
+const PUBLIC_ROUTES = new Set([
   "/api/auth/signin",
   "/api/auth/signup",
   "/api/auth/logout",
@@ -15,20 +15,24 @@ const PUBLIC_ROUTES = [
   "/api/auth/forgot-password",
   "/api/auth/email-forgot-password",
   "/api/auth/email-reset-password",
-];
+]);
 
-const SKIP_MIDDLEWARE_ROUTES = ["/api/admin/import-question-bank"];
+const PUBLIC_PREFIXES = ["/api/auth/"] as const;
 
 function isPublicRoute(pathname: string): boolean {
-  return PUBLIC_ROUTES.some(
-    (route) => pathname === route || pathname.startsWith(route + "/"),
+  if (PUBLIC_ROUTES.has(pathname)) return true;
+  return PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function unauthorized(message = "Unauthorized", code = "UNAUTHORIZED") {
+  return NextResponse.json(
+    { success: false, error: message, code },
+    { status: 401 },
   );
 }
 
-function shouldSkipMiddleware(pathname: string): boolean {
-  return SKIP_MIDDLEWARE_ROUTES.some(
-    (route) => pathname === route || pathname.startsWith(route + "/"),
-  );
+function isJwtPayload(value: string | JwtPayload): value is JwtPayload {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function handleApiAuth(req: NextRequest): Promise<NextResponse> {
@@ -38,99 +42,82 @@ async function handleApiAuth(req: NextRequest): Promise<NextResponse> {
     return NextResponse.next();
   }
 
-  if (shouldSkipMiddleware(pathname)) {
-    return NextResponse.next();
+  const cookieToken = req.cookies.get("__Host-auth_token")?.value;
+
+  const authorization = req.headers.get("authorization");
+  const bearerToken = authorization?.startsWith("Bearer ")
+    ? authorization.slice(7).trim()
+    : undefined;
+
+  const token = bearerToken || cookieToken;
+
+  if (!token) return unauthorized();
+
+  const jwtSecret = process.env.JWT_SECRET;
+  if (!jwtSecret) {
+    console.error("[Middleware] JWT_SECRET is missing");
+    return NextResponse.json(
+      { success: false, error: "Internal server error" },
+      { status: 500 },
+    );
+  }
+
+  let decoded: string | JwtPayload;
+  try {
+    decoded = verify(token, jwtSecret, { algorithms: ["HS256"] });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === "TokenExpiredError" ||
+        error.name === "JsonWebTokenError" ||
+        error.name === "NotBeforeError")
+    ) {
+      return unauthorized("Invalid or expired token", "TOKEN_INVALID");
+    }
+    console.error("[Middleware] JWT verification error:", error);
+    return NextResponse.json(
+      { success: false, error: "Internal server error" },
+      { status: 500 },
+    );
+  }
+
+  if (!isJwtPayload(decoded)) {
+    return unauthorized("Invalid token payload", "TOKEN_INVALID");
+  }
+
+  const userId =
+    typeof decoded.userId === "string"
+      ? decoded.userId
+      : typeof decoded.id === "string"
+        ? decoded.id
+        : null;
+
+  const sessionId =
+    typeof decoded.sessionId === "string" ? decoded.sessionId : null;
+
+  if (!userId || !sessionId) {
+    return unauthorized("Invalid token payload", "TOKEN_INVALID");
   }
 
   try {
-    const cookieToken = req.cookies.get("__Host-auth_token")?.value;
-    const authorization = req.headers.get("authorization");
-    const bearerToken = authorization?.startsWith("Bearer ")
-      ? authorization.substring(7).trim()
-      : undefined;
-    const token = bearerToken || cookieToken;
-
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 },
-      );
-    }
-
-    const JWT_SECRET = process.env.JWT_SECRET;
-    if (!JWT_SECRET) {
-      console.error("❌ MIDDLEWARE CONFIG: JWT_SECRET is missing");
-      return NextResponse.json(
-        { success: false, error: "Internal server error" },
-        { status: 500 },
-      );
-    }
-
-    const decoded = verify(token, JWT_SECRET, {
-      algorithms: ["HS256"],
-    }) as { id?: string; userId?: string; sessionId?: string };
-
-    const userId = decoded.userId || decoded.id;
-    const sessionId = decoded.sessionId;
-
-    if (!userId) {
-      throw new Error("Token payload does not contain userId");
-    }
-
-    if (!sessionId) {
-      console.warn("[Middleware] JWT does not contain sessionId");
-      return NextResponse.json(
-        { success: false, error: "Session expired" },
-        { status: 401 },
-      );
-    }
-
     const session = await prisma.userSession.findUnique({
       where: { id: sessionId },
       select: {
         id: true,
         userId: true,
         revokedAt: true,
-        revokedReason: true,
         expiresAt: true,
       },
     });
 
-    if (!session) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Session expired",
-          code: "SESSION_NOT_FOUND",
-        },
-        { status: 401 },
-      );
+    if (!session || session.userId !== userId) {
+      return unauthorized("Session not found", "SESSION_NOT_FOUND");
     }
-
-    if (session.userId !== userId) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 },
-      );
-    }
-
     if (session.revokedAt) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Session revoked",
-          code: "SESSION_REVOKED",
-          reason: session.revokedReason,
-        },
-        { status: 401 },
-      );
+      return unauthorized("Session revoked", "SESSION_REVOKED");
     }
-
-    if (session.expiresAt <= new Date()) {
-      return NextResponse.json(
-        { success: false, error: "Session expired", code: "SESSION_EXPIRED" },
-        { status: 401 },
-      );
+    if (session.expiresAt.getTime() <= Date.now()) {
+      return unauthorized("Session expired", "SESSION_EXPIRED");
     }
 
     const user = await prisma.user.findUnique({
@@ -144,12 +131,7 @@ async function handleApiAuth(req: NextRequest): Promise<NextResponse> {
       },
     });
 
-    if (!user) {
-      return NextResponse.json(
-        { success: false, error: "User not found" },
-        { status: 401 },
-      );
-    }
+    if (!user) return unauthorized("User not found", "USER_NOT_FOUND");
 
     if (!user.isVerified) {
       return NextResponse.json(
@@ -163,38 +145,25 @@ async function handleApiAuth(req: NextRequest): Promise<NextResponse> {
     }
 
     const requestHeaders = new Headers(req.headers);
-    requestHeaders.delete("x-user-id");
-    requestHeaders.delete("x-user-email");
-    requestHeaders.delete("x-user-role");
-    requestHeaders.delete("x-user-plan");
-    requestHeaders.delete("x-internal-secret");
+    [
+      "x-user-id",
+      "x-user-email",
+      "x-user-role",
+      "x-user-plan",
+      "x-internal-secret",
+    ].forEach((header) => requestHeaders.delete(header));
 
     requestHeaders.set("x-user-id", user.id);
     requestHeaders.set("x-user-email", user.email);
     requestHeaders.set("x-user-role", user.role);
     requestHeaders.set("x-user-plan", user.subscriptionPlan);
 
-    return NextResponse.next({
-      request: {
-        headers: requestHeaders,
-      },
-    });
+    return NextResponse.next({ request: { headers: requestHeaders } });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.name === "TokenExpiredError" || error.name === "JsonWebTokenError")
-    ) {
-      console.warn("[Middleware] token invalid/expired:", error.message);
-      return NextResponse.json(
-        { success: false, error: "Unauthorized", code: "TOKEN_INVALID" },
-        { status: 401 },
-      );
-    }
-
-    console.error("❌ PROXY AUTH ERROR:", error);
+    console.error("[Middleware] API authentication error:", error);
     return NextResponse.json(
-      { success: false, error: "Unauthorized" },
-      { status: 401 },
+      { success: false, error: "Internal server error" },
+      { status: 500 },
     );
   }
 }
@@ -208,52 +177,27 @@ const NON_I18N_ROUTES = [
   "/math-module-test",
 ];
 
-function getLocaleRoot(pathname: string): string | null {
-  const locales = routing.locales as readonly string[];
-  const defaultLocale = routing.defaultLocale;
-
-  if (pathname === "/" || pathname === "") {
-    return defaultLocale;
-  }
-
-  for (const locale of locales) {
-    if (pathname === `/${locale}` || pathname === `/${locale}/`) {
-      return locale;
-    }
-  }
-
-  return null;
-}
-
 export default async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  if (shouldSkipMiddleware(pathname)) {
-    return NextResponse.next();
-  }
-
-  if (pathname.startsWith("/api")) {
+  if (pathname.startsWith("/api/") || pathname === "/api") {
     return handleApiAuth(req);
   }
 
   if (
     NON_I18N_ROUTES.some(
-      (route) => pathname === route || pathname.startsWith(route + "/"),
+      (route) => pathname === route || pathname.startsWith(`${route}/`),
     )
   ) {
     return NextResponse.next();
-  }
-
-  const localeRoot = getLocaleRoot(pathname);
-  if (localeRoot) {
-    const url = req.nextUrl.clone();
-    url.pathname = `/${localeRoot}/pages/home`;
-    return NextResponse.redirect(url);
   }
 
   return intlMiddleware(req);
 }
 
 export const config = {
-  matcher: ["/api/:path*", "/((?!_next/static|_next/image|_vercel|.*\\..*).*)"],
+  matcher: [
+    "/api/:path*",
+    "/((?!_next/static|_next/image|_vercel|.*\\..*).*)",
+  ],
 };

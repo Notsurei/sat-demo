@@ -396,7 +396,8 @@
       "noVerified": "Chưa nhận được email xác minh? Gửi lại",
       "signInSomewhere": "Ai đó đã đăng nhập vào tài khoản này",
       "signInFromAnotherDevice": "Tài khoản của bạn đã được đăng nhập trên một thiết bị khác. Vì lý do bảo mật, phiên đăng nhập này đã bị đăng xuất.",
-      "signInAgain": "Đăng nhập lại"
+      "signInAgain": "Đăng nhập lại",
+      "googleLogin": "Đăng nhập với Google"
     },
 
     "signUp": {
@@ -551,6 +552,9 @@
     "startingButton": "Đang bắt đầu...",
 
     "toast": {
+      "notEnoughQuestionsTitle": "Không đủ câu hỏi",
+      "notEnoughQuestionsDescription": "Chỉ có {available} câu phù hợp với bộ lọc, nhưng bạn yêu cầu {requested}. Hãy giảm số câu hoặc nới lỏng bộ lọc.",
+      "useAvailableButton": "Dùng {count} câu",
       "subjectRequiredTitle": "Vui lòng chọn môn học",
       "subjectRequiredDescription": "Không thể bắt đầu luyện tập khi chưa chọn môn học",
       "okButton": "OK",
@@ -929,7 +933,7 @@
           "expired": "Đã hết hạn"
         },
         "buttons": {
-          "continue": "Tiếp tục bài thi",
+          "continue": "Làm lại và tiếp tục bài thi",
           "viewReport": "Xem báo cáo"
         }
       }

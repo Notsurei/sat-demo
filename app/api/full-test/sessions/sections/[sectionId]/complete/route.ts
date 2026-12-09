@@ -47,9 +47,6 @@ const ADAPTIVE_CONFIG = {
   MAX_PER_SUBTOPIC: 2,
 } as const;
 
-/* ─────────────────────────────────────────────────────────────
-   SAT SCALING TABLES
-   ───────────────────────────────────────────────────────────── */
 const SAT_RW_MAX_RAW = 54;
 const SAT_MATH_MAX_RAW = 44;
 
@@ -206,9 +203,6 @@ interface QuestionStub {
   subtopic: string | null;
 }
 
-/* ─────────────────────────────────────────────────────────────
-   AUTH
-   ───────────────────────────────────────────────────────────── */
 function getUserIdFromRequest(req: NextRequest): string | null {
   const headerUserId = req.headers.get("x-user-id");
   if (headerUserId) return headerUserId;
@@ -246,9 +240,6 @@ function getUserIdFromRequest(req: NextRequest): string | null {
   }
 }
 
-/* ─────────────────────────────────────────────────────────────
-   HELPERS
-   ───────────────────────────────────────────────────────────── */
 function normalizeAnswer(value: unknown): string {
   if (value === null || value === undefined) return "";
   return String(value).trim().toLowerCase();
@@ -441,9 +432,6 @@ async function fillAdaptiveModule2(params: {
   return { selectedCount: sorted.length, variant };
 }
 
-/* ─────────────────────────────────────────────────────────────
-   POST handler
-   ───────────────────────────────────────────────────────────── */
 export async function POST(req: NextRequest, { params }: Params) {
   try {
     const { sectionId } = await params;
@@ -658,9 +646,6 @@ export async function POST(req: NextRequest, { params }: Params) {
       }
     }
 
-    /* ─────────────────────────────────────────────────────────
-       Transaction
-       ───────────────────────────────────────────────────────── */
     let nextSectionSessionId: string | null = null;
     let breakInfo: {
       durationSeconds: number;
@@ -778,7 +763,6 @@ export async function POST(req: NextRequest, { params }: Params) {
           return next;
         }
 
-        /* ─── Module CUỐI: aggregate toàn bộ + compute scaledScore ─── */
         const allSections = await tx.fullTestSectionSession.findMany({
           where: { fullTestSessionId: fullTestSession.id },
           select: {
@@ -807,7 +791,6 @@ export async function POST(req: NextRequest, { params }: Params) {
         let totalQuestionsAll = 0;
         let sumSectionTime = 0;
 
-        /* NEW: raw per subject */
         let rwCorrect = 0;
         let rwTotal = 0;
         let mathCorrect = 0;
@@ -850,7 +833,6 @@ export async function POST(req: NextRequest, { params }: Params) {
           }
         }
 
-        /* Compute scaledScore */
         const rwScaled = computeSubjectScaled(
           "RW",
           rwCorrect,

@@ -26,7 +26,7 @@ export default function FullTestFooter({
   isFlagged,
   onToggleFlag,
   isSubmitting = false,
-  unansweredCount = 0,
+  // unansweredCount = 0,
 }: FullTestFooterProps) {
   return (
     <footer className="flex items-center justify-between border-t border-default-200 bg-white px-6 py-3 dark:border-default-700 dark:bg-default-800">
@@ -80,7 +80,7 @@ export default function FullTestFooter({
             ) : (
               <>
                 <Check className="inline-block" />
-                <span>Submit Module</span>
+                <span>Submit</span>
               </>
             )}
           </Button>

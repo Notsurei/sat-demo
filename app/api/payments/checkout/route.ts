@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import DodoPayments from "dodopayments";
 
-// ✅ Lazy init — chỉ tạo client khi có request
 function getDodoClient(): DodoPayments {
   const apiKey = process.env.DODO_API_KEY;
 
@@ -45,7 +44,6 @@ export async function POST(req: NextRequest) {
 
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
 
-    // ✅ Chỉ khởi tạo SDK tại đây
     const dodo = getDodoClient();
 
     const session = await dodo.checkoutSessions.create({
@@ -84,7 +82,6 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error("Dodo checkout creation failed:", error);
 
-    // ✅ Trả message rõ ràng nếu thiếu env
     const message =
       error instanceof Error && error.message.includes("DODO_API_KEY")
         ? error.message

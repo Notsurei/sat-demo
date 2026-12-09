@@ -10,6 +10,12 @@ import {
   type PlanType,
 } from "@/app/api/util/plan-limit";
 import { resolveUserSubscription } from "@/app/api/util/subscription";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
 
 const SAT_CONFIG = {
   RW: {
@@ -45,6 +51,28 @@ const SAT_CONFIG = {
 } as const;
 
 const MAX_PER_SUBTOPIC = 2;
+const MAX_TITLE_LEN = 200;
+
+const genBuckets = new Map<string, { count: number; resetAt: number }>();
+const GEN_LIMIT = 3;
+const GEN_WINDOW_MS = 10 * 60_000;
+
+function checkGenLimit(userId: string) {
+  const now = Date.now();
+  const bucket = genBuckets.get(userId);
+  if (!bucket || bucket.resetAt <= now) {
+    genBuckets.set(userId, { count: 1, resetAt: now + GEN_WINDOW_MS });
+    return { ok: true as const };
+  }
+  if (bucket.count >= GEN_LIMIT) {
+    return {
+      ok: false as const,
+      retryAfterSec: Math.ceil((bucket.resetAt - now) / 1000),
+    };
+  }
+  bucket.count++;
+  return { ok: true as const };
+}
 
 interface QuestionStub {
   id: string;
@@ -67,20 +95,14 @@ function shuffle<T>(items: T[]): T[] {
   return arr;
 }
 
-function normalizeDomain(value: string | null | undefined): string {
-  return (value || "").trim().toLowerCase();
-}
-
-function normalizeSubtopic(value: string | null | undefined): string {
-  return (value || "default").trim().toLowerCase();
-}
-
-function diffWeight(difficulty: string | null | undefined): number {
-  const s = (difficulty || "medium").trim().toLowerCase();
-  if (s === "easy") return 1;
-  if (s === "hard") return 3;
-  return 2;
-}
+const normalizeDomain = (v: string | null | undefined) =>
+  (v || "").trim().toLowerCase();
+const normalizeSubtopic = (v: string | null | undefined) =>
+  (v || "default").trim().toLowerCase();
+const diffWeight = (d: string | null | undefined) => {
+  const s = (d || "medium").trim().toLowerCase();
+  return s === "easy" ? 1 : s === "hard" ? 3 : 2;
+};
 
 function interleaveByDifficulty(qs: QuestionStub[]): QuestionStub[] {
   const easy = shuffle(qs.filter((q) => q.difficulty === "EASY"));
@@ -89,7 +111,6 @@ function interleaveByDifficulty(qs: QuestionStub[]): QuestionStub[] {
   const other = shuffle(
     qs.filter((q) => !["EASY", "MEDIUM", "HARD"].includes(q.difficulty)),
   );
-
   const result: QuestionStub[] = [];
   while (easy.length || medium.length || hard.length || other.length) {
     if (easy.length) result.push(easy.shift()!);
@@ -113,16 +134,13 @@ function selectByBlueprint(
     const domQs = shuffle(
       pool.filter((q) => normalizeDomain(q.domain) === dom),
     );
-
     const ordered = balanceDifficulty ? interleaveByDifficulty(domQs) : domQs;
 
     let addedFromDom = 0;
     for (const q of ordered) {
       if (addedFromDom >= targetPerDom) break;
-
       const sub = normalizeSubtopic(q.subtopic);
       if (!subtopicCounts[sub]) subtopicCounts[sub] = 0;
-
       if (
         subtopicCounts[sub] < MAX_PER_SUBTOPIC ||
         domQs.length <= targetPerDom
@@ -141,7 +159,6 @@ function selectByBlueprint(
       selected.push(leftovers.shift()!);
     }
   }
-
   return selected.slice(0, targetCount);
 }
 
@@ -150,7 +167,6 @@ function sortForDisplay(
   subject: "RW" | "MATH",
 ): QuestionStub[] {
   const arr = [...questions];
-
   if (subject === "RW") {
     const order = SAT_CONFIG.RW.displayOrder as readonly string[];
     arr.sort((a, b) => {
@@ -164,7 +180,6 @@ function sortForDisplay(
   } else {
     arr.sort((a, b) => diffWeight(a.difficulty) - diffWeight(b.difficulty));
   }
-
   return arr;
 }
 
@@ -174,27 +189,40 @@ function buildModule(
   targetCount: number,
 ): QuestionStub[] {
   const blueprint = SAT_CONFIG[subject].blueprint as Record<string, number>;
-  const selected = selectByBlueprint(pool, blueprint, targetCount, true);
-  return sortForDisplay(selected, subject);
+  return sortForDisplay(
+    selectByBlueprint(pool, blueprint, targetCount, true),
+    subject,
+  );
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
-    const title =
-      typeof body.title === "string" && body.title.trim()
-        ? body.title.trim()
-        : `SAT Full Test ${Date.now()}`;
-
-    const userId = request.headers.get("x-user-id");
-
-    if (!userId) {
+    const rl = checkGenLimit(userId);
+    if (!rl.ok) {
       return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 },
+        {
+          success: false,
+          code: "RATE_LIMITED",
+          error: "Too many requests. Please try again later.",
+        },
+        {
+          status: 429,
+          headers: {
+            ...NO_STORE,
+            "Retry-After": String(rl.retryAfterSec ?? 60),
+          },
+        },
       );
     }
+
+    const body = await request.json().catch(() => ({}));
+    const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
+    const title = rawTitle
+      ? rawTitle.slice(0, MAX_TITLE_LEN)
+      : `SAT Full Test ${Date.now()}`;
 
     const sub = await resolveUserSubscription(userId);
     const plan = sub.plan as PlanType;
@@ -209,7 +237,6 @@ export async function POST(request: NextRequest) {
           createdAt: { gte: getMonthStart() },
         },
       });
-
       if (used >= limit) {
         return NextResponse.json(
           {
@@ -218,14 +245,10 @@ export async function POST(request: NextRequest) {
             error:
               plan === "FREE"
                 ? "Full test is not available on your plan. Please upgrade."
-                : `You've reached your limit (${limit} attempts this month). Please upgrade for more.`,
-            message:
-              plan === "FREE"
-                ? "Upgrade your plan to unlock full tests."
-                : `You've used ${used}/${limit} full tests this month. Upgrade for more attempts.`,
+                : `You've reached your limit (${limit} attempts this month).`,
             data: { plan, limit, used, remaining: 0 },
           },
-          { status: 403 },
+          { status: 403, headers: NO_STORE },
         );
       }
     }
@@ -236,62 +259,38 @@ export async function POST(request: NextRequest) {
           bankPurpose: { in: ["FULL_TEST", "MIXED"] },
           bankModule: { section: { subject: Subject.SAT_RW } },
         },
-        select: {
-          id: true,
-          difficulty: true,
-          domain: true,
-          subtopic: true,
-        },
+        select: { id: true, difficulty: true, domain: true, subtopic: true },
       }),
       prisma.question.findMany({
         where: {
           bankPurpose: { in: ["FULL_TEST", "MIXED"] },
           bankModule: { section: { subject: Subject.SAT_MATH } },
         },
-        select: {
-          id: true,
-          difficulty: true,
-          domain: true,
-          subtopic: true,
-        },
+        select: { id: true, difficulty: true, domain: true, subtopic: true },
       }),
     ]);
 
     const RW_REQUIRED = SAT_CONFIG.RW.questionsPerModule * 2;
     const MATH_REQUIRED = SAT_CONFIG.MATH.questionsPerModule * 2;
 
-    if (rwPool.length < RW_REQUIRED) {
+    if (rwPool.length < RW_REQUIRED || mathPool.length < MATH_REQUIRED) {
+      console.error("[GenerateFullTest] Not enough questions", {
+        rw: { required: RW_REQUIRED, available: rwPool.length },
+        math: { required: MATH_REQUIRED, available: mathPool.length },
+      });
       return NextResponse.json(
         {
           success: false,
-          error: `Not enough Reading & Writing questions. Required ≥${RW_REQUIRED}, available ${rwPool.length}.`,
-          code: "NOT_ENOUGH_RW_QUESTIONS",
-          data: { required: RW_REQUIRED, available: rwPool.length },
+          code: "BANK_UNAVAILABLE",
+          error: "Test bank is being updated. Please try again later.",
         },
-        { status: 400 },
+        { status: 503, headers: NO_STORE },
       );
     }
 
-    if (mathPool.length < MATH_REQUIRED) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Not enough Math questions. Required ≥${MATH_REQUIRED}, available ${mathPool.length}.`,
-          code: "NOT_ENOUGH_MATH_QUESTIONS",
-          data: { required: MATH_REQUIRED, available: mathPool.length },
-        },
-        { status: 400 },
-      );
-    }
-
-    const rwM1 = buildModule(
-      rwPool as QuestionStub[],
-      "RW",
-      SAT_CONFIG.RW.questionsPerModule,
-    );
-
+    const rwM1 = buildModule(rwPool, "RW", SAT_CONFIG.RW.questionsPerModule);
     const mathM1 = buildModule(
-      mathPool as QuestionStub[],
+      mathPool,
       "MATH",
       SAT_CONFIG.MATH.questionsPerModule,
     );
@@ -306,15 +305,14 @@ export async function POST(request: NextRequest) {
       SAT_CONFIG.MATH.duration * SAT_CONFIG.MATH.moduleCount;
 
     const exam = await prisma.$transaction(
-      async (tx) => {
-        return tx.exam.create({
+      async (tx) =>
+        tx.exam.create({
           data: {
             title,
             description: "Generated Digital SAT full test (adaptive)",
             version: "SAT26-ADAPTIVE",
             duration: TOTAL_DURATION,
             totalQuestions: TOTAL_QUESTIONS,
-
             sections: {
               create: [
                 {
@@ -370,11 +368,8 @@ export async function POST(request: NextRequest) {
               ],
             },
           },
-          include: {
-            sections: { orderBy: { order: "asc" } },
-          },
-        });
-      },
+          include: { sections: { orderBy: { order: "asc" } } },
+        }),
       { maxWait: 10_000, timeout: 15_000 },
     );
 
@@ -405,17 +400,19 @@ export async function POST(request: NextRequest) {
           sections: sectionsPayload,
         },
       },
-      { status: 201 },
+      { status: 201, headers: NO_STORE },
     );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("[GenerateFullTest] Error:", error);
     return NextResponse.json(
-      {
-        success: false,
-        error:
-          error instanceof Error ? error.message : "Internal Server Error",
-      },
-      { status: 500 },
+      { success: false, error: "Failed to generate test. Please try again." },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

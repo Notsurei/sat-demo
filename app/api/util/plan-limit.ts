@@ -1,21 +1,48 @@
+// export const PLAN_LIMITS = {
+//   FREE: {
+//     fullTest: 0,
+//     mathTest: 0,
+//     rwTest: 0,
+//     label: "Locked",
+//   },
+//   BASIC: {
+//     fullTest: 2,
+//     mathTest: 4,
+//     rwTest: 4,
+//     label: "2 attempts",
+//   },
+//   PREMIUM: {
+//     fullTest: 5,
+//     mathTest: 10,
+//     rwTest: 10,
+//     label: "5 attempts",
+//   },
+//   VIP: {
+//     fullTest: Infinity,
+//     mathTest: Infinity,
+//     rwTest: Infinity,
+//     label: "Unlimited",
+//   },
+// } as const;
+
 export const PLAN_LIMITS = {
   FREE: {
-    fullTest: 0,
-    mathTest: 0,
-    rwTest: 0,
-    label: "Locked",
+    fullTest: Infinity,
+    mathTest: Infinity,
+    rwTest: Infinity,
+    label: "Unlimited",
   },
   BASIC: {
-    fullTest: 2,
-    mathTest: 4,
-    rwTest: 4,
-    label: "2 attempts",
+    fullTest: Infinity,
+    mathTest: Infinity,
+    rwTest: Infinity,
+    label: "Unlimited",
   },
   PREMIUM: {
-    fullTest: 5,
-    mathTest: 10,
-    rwTest: 10,
-    label: "5 attempts",
+    fullTest: Infinity,
+    mathTest: Infinity,
+    rwTest: Infinity,
+    label: "Unlimited",
   },
   VIP: {
     fullTest: Infinity,

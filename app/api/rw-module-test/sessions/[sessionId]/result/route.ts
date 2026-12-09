@@ -1,11 +1,20 @@
 "use server";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+
 import { prisma } from "@/app/api/util/prisma";
+import { getUserFromRequest } from "@/app/api/util/auth";
+import { UnauthorizedError } from "@/app/api/util/permission";
 
 interface RouteContext {
   params: Promise<{ sessionId: string }>;
 }
+
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
+
+const RESULTS_VISIBLE_STATUSES = new Set(["COMPLETED", "EXPIRED"]);
 
 const SAT_RW_MAX_RAW = 54;
 
@@ -116,17 +125,78 @@ function resolveIsCorrect(
   return exp === null ? null : norm(a.textAnswer) === norm(exp);
 }
 
-export async function GET(request: Request, context: RouteContext) {
-  try {
-    const userId = request.headers.get("x-user-id");
-    if (!userId) {
-      return NextResponse.json(
-        { success: false, message: "Unauthorized" },
-        { status: 401 },
+interface SectionSessionShape {
+  id: string;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  timeSpent: number;
+  answers: Array<{
+    questionId: string;
+    answeredAt: Date | null;
+    timeSpent: number;
+  }>;
+}
+
+function buildQuestionTimeFallback(
+  sections: SectionSessionShape[],
+): Map<string, number> {
+  const fallback = new Map<string, number>();
+  for (const section of sections) {
+    const sorted = section.answers
+      .filter((a) => a.answeredAt !== null)
+      .sort(
+        (a, b) =>
+          new Date(a.answeredAt!).getTime() - new Date(b.answeredAt!).getTime(),
       );
+    let prev = section.startedAt ? new Date(section.startedAt).getTime() : null;
+    for (const answer of sorted) {
+      const curr = new Date(answer.answeredAt!).getTime();
+      if (answer.timeSpent && answer.timeSpent > 0) {
+        prev = curr;
+        continue;
+      }
+      if (prev === null) {
+        prev = curr;
+        continue;
+      }
+      const diff = Math.floor((curr - prev) / 1000);
+      if (diff > 0 && diff < 3600) {
+        fallback.set(answer.questionId, diff);
+      }
+      prev = curr;
     }
+  }
+  return fallback;
+}
+
+function resolveSectionTime(section: SectionSessionShape): number {
+  if (section.timeSpent && section.timeSpent > 0) return section.timeSpent;
+  if (section.startedAt && section.completedAt) {
+    return Math.max(
+      0,
+      Math.floor(
+        (new Date(section.completedAt).getTime() -
+          new Date(section.startedAt).getTime()) /
+          1000,
+      ),
+    );
+  }
+  return 0;
+}
+
+export async function GET(request: NextRequest, context: RouteContext) {
+  try {
+    /* 1. Auth */
+    const user = getUserFromRequest(request);
+    const userId = user.id;
 
     const { sessionId } = await context.params;
+    if (!sessionId) {
+      return NextResponse.json(
+        { success: false, message: "Session ID is required" },
+        { status: 400, headers: NO_STORE },
+      );
+    }
 
     const session = await prisma.rwModuleSession.findFirst({
       where: { id: sessionId, userId },
@@ -219,9 +289,25 @@ export async function GET(request: Request, context: RouteContext) {
     if (!session) {
       return NextResponse.json(
         { success: false, message: "Session not found" },
-        { status: 404 },
+        { status: 404, headers: NO_STORE },
       );
     }
+
+    if (!RESULTS_VISIBLE_STATUSES.has(session.status)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "SESSION_NOT_COMPLETED",
+          message: "Results are available after you finish the test.",
+          data: { status: session.status },
+        },
+        { status: 409, headers: NO_STORE },
+      );
+    }
+
+    const questionTimeFallback = buildQuestionTimeFallback(
+      session.sections as SectionSessionShape[],
+    );
 
     const questions = session.sections.flatMap((section) =>
       section.examSection.questions.map((eq) => {
@@ -249,6 +335,10 @@ export async function GET(request: Request, context: RouteContext) {
               }
             : undefined,
         );
+
+        const dbTime = a?.timeSpent ?? 0;
+        const fallbackTime = questionTimeFallback.get(eq.questionId) ?? 0;
+        const finalTime = dbTime > 0 ? dbTime : fallbackTime;
 
         return {
           number: eq.order,
@@ -294,7 +384,7 @@ export async function GET(request: Request, context: RouteContext) {
           isCorrect,
           isFlagged: a?.isFlagged ?? false,
           answeredAt: a?.answeredAt ?? null,
-          timeSpent: a?.timeSpent ?? 0,
+          timeSpent: finalTime,
           explanation: q.explanation,
           proTips: null,
         };
@@ -314,10 +404,16 @@ export async function GET(request: Request, context: RouteContext) {
         ? Number(((correctAnswers / answeredQuestions) * 100).toFixed(2))
         : 0;
 
+    const questionsBySection = new Map<string, typeof questions>();
+    for (const q of questions) {
+      if (!questionsBySection.has(q.sectionId)) {
+        questionsBySection.set(q.sectionId, []);
+      }
+      questionsBySection.get(q.sectionId)!.push(q);
+    }
+
     const sections = session.sections.map((section) => {
-      const sQs = questions.filter(
-        (q) => q.sectionId === section.examSection.id,
-      );
+      const sQs = questionsBySection.get(section.examSection.id) ?? [];
       const total = sQs.length;
       const answered = sQs.filter((q) => q.isCorrect !== null).length;
       const correct = sQs.filter((q) => q.isCorrect === true).length;
@@ -325,6 +421,7 @@ export async function GET(request: Request, context: RouteContext) {
       const skipped = total - answered;
       const acc =
         answered > 0 ? Number(((correct / answered) * 100).toFixed(2)) : 0;
+      const sectionTime = resolveSectionTime(section as SectionSessionShape);
 
       return {
         id: section.id,
@@ -340,7 +437,7 @@ export async function GET(request: Request, context: RouteContext) {
         correct,
         incorrect: wrong,
         accuracy: acc,
-        timeSpent: section.timeSpent,
+        timeSpent: sectionTime,
         duration: section.examSection.duration,
         durationSeconds: section.examSection.duration * 60,
         startedAt: section.startedAt,
@@ -404,48 +501,62 @@ export async function GET(request: Request, context: RouteContext) {
       (s) => s.variant === "HARD" || s.title.toLowerCase().includes("hard"),
     );
 
+    const totalTimeSpent =
+      session.timeSpent && session.timeSpent > 0
+        ? session.timeSpent
+        : sections.reduce((sum, s) => sum + (s.timeSpent ?? 0), 0);
+
     const scaledScore =
       session.scaledScore ??
       computeScaled(correctAnswers, totalQuestions, isHardPath);
 
-    return NextResponse.json({
-      success: true,
-      data: {
-        session: {
-          id: session.id,
-          examId: session.exam.id,
-          status: session.status,
-          startedAt: session.startedAt,
-          completedAt: session.completedAt,
-          totalTimeSpent: session.timeSpent,
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          session: {
+            id: session.id,
+            examId: session.exam.id,
+            status: session.status,
+            startedAt: session.startedAt,
+            completedAt: session.completedAt,
+            totalTimeSpent,
+          },
+          exam: session.exam,
+          summary: {
+            total: totalQuestions,
+            answered: answeredQuestions,
+            unanswered: skippedAnswers,
+            correct: correctAnswers,
+            incorrect: wrongAnswers,
+            accuracy,
+            rawScore: session.rawScore ?? correctAnswers,
+            scaledScore,
+          },
+          scores: {
+            scaled: scaledScore,
+            maxScaled: 800,
+            path: isHardPath ? "HARD" : "EASY",
+          },
+          sections,
+          difficulty: difficultyStats,
+          domains,
+          questions,
         },
-        exam: session.exam,
-        summary: {
-          total: totalQuestions,
-          answered: answeredQuestions,
-          unanswered: skippedAnswers,
-          correct: correctAnswers,
-          incorrect: wrongAnswers,
-          accuracy,
-          rawScore: session.rawScore ?? correctAnswers,
-          scaledScore,
-        },
-        scores: {
-          scaled: scaledScore,
-          maxScaled: 800,
-          path: isHardPath ? "HARD" : "EASY",
-        },
-        sections,
-        difficulty: difficultyStats,
-        domains,
-        questions,
       },
-    });
+      { status: 200, headers: NO_STORE },
+    );
   } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: NO_STORE },
+      );
+    }
     console.error("[RwResult] Error:", error);
     return NextResponse.json(
       { success: false, message: "Failed to fetch result" },
-      { status: 500 },
+      { status: 500, headers: NO_STORE },
     );
   }
 }

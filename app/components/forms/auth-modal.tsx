@@ -3,10 +3,10 @@
 import React from "react";
 import { Modal, Button } from "@heroui/react";
 
-import SignIn from "../forms/sign-in";
-import SignUp from "../forms/sign-up";
-import MailForgotPassword from "../forms/email-forgot-password";
-import ResendVerification from "../forms/resend-verification";
+import SignIn from "./sign-in";
+import SignUp from "./sign-up";
+import MailForgotPassword from "./email-forgot-password";
+import ResendVerification from "./resend-verification";
 import {useTranslations} from "next-intl";
 
 export type AuthMode =

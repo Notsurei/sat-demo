@@ -20,6 +20,7 @@ import { useAuthStore } from "@/zustand/auth-store";
 
 import { useRouter } from "@/i18n/navigation";
 import { analyzeDomains } from "@/app/[locale]/(main)/pages/dashboard/hooks/domain_mapping";
+import ParsedMathText from "@/app/components/LaText/ParsedText";
 
 interface AnswerDisplay {
   id?: string;
@@ -176,7 +177,7 @@ export default function PracticeReportPage() {
         setError(null);
 
         const response = await axios.get(
-          `/api/practice/report/${practiceId}`,
+          `/api/practice/${practiceId}/report`,
           { withCredentials: true },
         );
 
@@ -618,7 +619,7 @@ export default function PracticeReportPage() {
                           {t("questionReview.showPassage")}
                         </summary>
                         <div className="prose prose-sm mt-2 max-w-none whitespace-pre-wrap rounded-lg bg-gray-100 p-3 leading-relaxed text-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                          {parse(q.passage)}
+                          <ParsedMathText text={q.passage} />
                         </div>
                       </details>
                     )}
@@ -722,7 +723,7 @@ export default function PracticeReportPage() {
                         {t("questionReview.explanation")}
                       </p>
                       <div className="whitespace-pre-wrap text-sm leading-relaxed text-gray-700 dark:text-gray-300">
-                        <MathText text={q.explanation} />
+                        <ParsedMathText text={q.explanation} />
                       </div>
                     </div>
                   )}

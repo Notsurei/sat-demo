@@ -12,6 +12,7 @@ import {
   Label,
   Spinner,
 } from "@heroui/react";
+import { signIn } from 'next-auth/react';
 import axios from "axios";
 
 import { useAuthStore } from "@/zustand/auth-store";
@@ -188,6 +189,15 @@ export default function SignIn({ switchMode, onSuccess }: Props) {
             t("signInButton")
           )}
         </Button>
+
+        {/* <Button
+          variant="secondary"
+          // isDisabled
+          className="w-full max-w-[320px] border-white/20 text-black rounded-2xl h-10"
+          onClick={() => signIn("google")}
+        >
+          {t("googleLogin")}
+        </Button> */}
       </div>
 
       <div className="mt-3 space-y-1 text-center text-sm text-default-500">

@@ -151,7 +151,6 @@ export default function DashboardProgressChart({
         day: "numeric",
       });
 
-    // 1. PRACTICE
     const practiceData: ChartData[] = safePractice.flatMap((item) => {
       const status = String(item.status ?? "").toUpperCase();
       if (status !== "COMPLETED") return [];
@@ -174,7 +173,6 @@ export default function DashboardProgressChart({
       }];
     });
 
-    // 2. FULL TEST
     const fullTestData: ChartData[] = safeFullTest.flatMap((item) => {
       const status = String(item.status ?? "").toUpperCase();
       if (status !== "COMPLETED") return [];
@@ -197,7 +195,6 @@ export default function DashboardProgressChart({
       }];
     });
 
-    // 3. MATH MODULE
     const mathData: ChartData[] = safeMath.flatMap((item) => {
       const status = String(item.status ?? "").toUpperCase();
       if (status !== "COMPLETED") return [];
@@ -220,7 +217,6 @@ export default function DashboardProgressChart({
       }];
     });
 
-    // 4. RW MODULE
     const rwData: ChartData[] = safeRw.flatMap((item) => {
       const status = String(item.status ?? "").toUpperCase();
       if (status !== "COMPLETED") return [];
@@ -302,7 +298,6 @@ export default function DashboardProgressChart({
                   padding={{ left: 20, right: 20 }}
                 />
 
-                {/* ✅ 1 trục phải duy nhất — thang % (0-100) */}
                 <YAxis
                   yAxisId="pct"
                   orientation="right"
@@ -463,7 +458,6 @@ export default function DashboardProgressChart({
           </div>
         )}
 
-        {/* LEGEND giữ nguyên */}
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
           {hasPractice && (
             <div className="flex items-center gap-2 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 dark:border-red-800 dark:bg-red-900/20">

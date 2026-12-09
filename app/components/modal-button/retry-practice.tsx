@@ -27,7 +27,7 @@ export default function RetryPracticeButton({
       setIsRetrying(true);
       setError(null);
 
-      const response = await axios.post(`/api/practice/retry/${practiceId}`);
+      const response = await axios.post(`/api/practice/${practiceId}/retry`);
 
       if (response.data.success) {
         usePracticeStore.setState({

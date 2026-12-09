@@ -1,10 +1,29 @@
 "use server";
 
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../util/prisma";
+import { getUserFromRequest } from "../util/auth";
 
-export async function GET() {
+const NO_STORE = {
+  "Cache-Control": "no-store, max-age=0, must-revalidate",
+} as const;
+
+const ADMIN_ROLES = new Set(["ADMIN"]);
+
+// const DEFAULT_LIMIT = 20;
+// const MAX_LIMIT = 100;
+
+export async function GET(request: NextRequest) {
   try {
+    const user = getUserFromRequest(request);
+
+    if (!ADMIN_ROLES.has(user.role)) {
+      return NextResponse.json(
+        { success: false, message: "Forbidden"},
+        {status: 403, headers: NO_STORE}
+      )
+    }
+
     const exams = await prisma.exam.findMany({
       where: {
         sections: {
