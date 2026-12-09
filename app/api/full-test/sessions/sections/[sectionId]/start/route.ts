@@ -4,9 +4,9 @@ import { prisma } from "@/app/api/util/prisma";
 import { getUserFromRequest } from "@/app/api/util/auth";
 import { UnauthorizedError } from "@/app/api/util/permission";
 
-interface RouteContext {
-  params: Promise<{ sessionId: string }>;
-}
+type RouteContext = {
+  params: Promise<{ sectionId: string }>;
+};
 
 const NO_STORE = {
   "Cache-Control": "no-store, max-age=0, must-revalidate",
@@ -25,8 +25,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const user = getUserFromRequest(request);
     const userId = user.id;
 
-    const { sessionId } = await context.params;
-    if (!sessionId || !/^c[a-z0-9]{24}$/i.test(sessionId)) {
+    const { sectionId } = await context.params;
+    if (!sectionId || !/^c[a-z0-9]{24}$/i.test(sectionId)) {
       return NextResponse.json(
         { success: false, message: "Invalid session ID" },
         { status: 400, headers: NO_STORE },
@@ -34,7 +34,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     const session = await prisma.rwModuleSession.findFirst({
-      where: { id: sessionId, userId },
+      where: { id: sectionId, userId }, // ← FIX: sesId → sectionId
       select: {
         id: true,
         examId: true,
@@ -165,10 +165,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       }
     }
 
-    const sections = session.sections.map((s: any) => {
+    // ← FIX: bỏ `: any` — TS tự infer từ Prisma select
+    const sections = session.sections.map((s) => {
       const durationSec = s.examSection.duration * 60;
       const isExpired = expiredSectionIds.includes(s.id);
-      const effectiveStatus = isExpired ? "EXPIRED" : s.status;
+      const effectiveStatus: string = isExpired ? "EXPIRED" : s.status;
       const effectiveCompletedAt = isExpired ? now : s.completedAt;
 
       let remainingTime: number;
@@ -204,8 +205,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
           moduleNumber: s.examSection.moduleNumber,
           variant: s.examSection.variant,
         },
-        questions: s.examSection.questions.map((eq: any) => {
-          const answer = s.answers.find((a: any) => a.questionId === eq.questionId);
+        questions: s.examSection.questions.map((eq) => {
+          const answer = s.answers.find((a) => a.questionId === eq.questionId);
           return {
             questionId: eq.questionId,
             order: eq.order,
