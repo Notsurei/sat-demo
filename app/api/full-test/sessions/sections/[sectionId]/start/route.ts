@@ -1,5 +1,3 @@
-"use server";
-
 import { NextRequest, NextResponse } from "next/server";
 
 import { prisma } from "@/app/api/util/prisma";
@@ -14,8 +12,12 @@ const NO_STORE = {
   "Cache-Control": "no-store, max-age=0, must-revalidate",
 } as const;
 
-const TERMINAL_STATUSES = new Set(["COMPLETED", "EXPIRED"]);
-const VIEWABLE_STATUSES = new Set(["IN_PROGRESS", "COMPLETED", "EXPIRED"]);
+const TERMINAL_STATUSES = new Set<string>(["COMPLETED", "EXPIRED"]);
+const VIEWABLE_STATUSES = new Set<string>([
+  "IN_PROGRESS",
+  "COMPLETED",
+  "EXPIRED",
+]);
 const SECTION_GRACE_SEC = 5;
 
 export async function GET(request: NextRequest, context: RouteContext) {
@@ -152,35 +154,27 @@ export async function GET(request: NextRequest, context: RouteContext) {
       }
 
       if (expiredSectionIds.length > 0) {
-        prisma.rwModuleSectionSession
+        void prisma.rwModuleSectionSession
           .updateMany({
             where: { id: { in: expiredSectionIds } },
-            data: {
-              status: "EXPIRED",
-              completedAt: now,
-            },
+            data: { status: "EXPIRED", completedAt: now },
           })
-          .then(() => {
-            for (const section of session.sections) {
-              if (expiredSectionIds.includes(section.id)) {
-                section.status = "EXPIRED";
-                section.completedAt = now;
-              }
-            }
-          })
-          .catch((e) =>
-            console.error("[rw-session] mark expired failed:", e),
-          );
+          .catch((e: unknown) => {
+            console.error("[rw-session] mark expired failed:", e);
+          });
       }
     }
 
-    const sections = session.sections.map((s) => {
+    const sections = session.sections.map((s: any) => {
       const durationSec = s.examSection.duration * 60;
+      const isExpired = expiredSectionIds.includes(s.id);
+      const effectiveStatus = isExpired ? "EXPIRED" : s.status;
+      const effectiveCompletedAt = isExpired ? now : s.completedAt;
 
       let remainingTime: number;
-      if (s.status === "COMPLETED" || s.status === "EXPIRED") {
+      if (effectiveStatus === "COMPLETED" || effectiveStatus === "EXPIRED") {
         remainingTime = 0;
-      } else if (s.status === "NOT_STARTED") {
+      } else if (effectiveStatus === "NOT_STARTED") {
         remainingTime = durationSec;
       } else if (s.startedAt) {
         const elapsedSec = Math.floor(
@@ -194,9 +188,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return {
         id: s.id,
         examSectionId: s.examSectionId,
-        status: s.status,
+        status: effectiveStatus,
         startedAt: s.startedAt,
-        completedAt: s.completedAt,
+        completedAt: effectiveCompletedAt,
         timeSpent: s.timeSpent,
         remainingTime,
         lastActivityAt: s.lastActivityAt,
@@ -210,10 +204,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
           moduleNumber: s.examSection.moduleNumber,
           variant: s.examSection.variant,
         },
-        questions: s.examSection.questions.map((eq) => {
-          const answer = s.answers.find(
-            (a) => a.questionId === eq.questionId,
-          );
+        questions: s.examSection.questions.map((eq: any) => {
+          const answer = s.answers.find((a: any) => a.questionId === eq.questionId);
           return {
             questionId: eq.questionId,
             order: eq.order,
@@ -241,16 +233,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
       };
     });
 
-    /* 7. Touch lastActivityAt — fire-and-forget */
     if (!TERMINAL_STATUSES.has(session.status)) {
-      prisma.rwModuleSession
+      void prisma.rwModuleSession
         .update({
           where: { id: session.id },
           data: { lastActivityAt: now },
         })
-        .catch((e) =>
-          console.error("[rw-session] touch lastActivityAt failed:", e),
-        );
+        .catch((e: unknown) => {
+          console.error("[rw-session] touch lastActivityAt failed:", e);
+        });
     }
 
     return NextResponse.json(
@@ -277,7 +268,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       },
       { status: 200, headers: NO_STORE },
     );
-  } catch (error) {
+  } catch (error: unknown) {
     if (error instanceof UnauthorizedError) {
       return NextResponse.json(
         { success: false, message: "Unauthorized" },

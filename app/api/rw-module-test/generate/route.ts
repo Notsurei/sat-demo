@@ -224,7 +224,7 @@ export async function POST(request: NextRequest) {
         select: { examId: true },
       });
 
-      const distinctExamIds = new Set(rwSessions.map((s) => s.examId));
+      const distinctExamIds = new Set(rwSessions.map((s: any) => s.examId));
       const used = distinctExamIds.size;
 
       if (used >= limit) {
@@ -288,7 +288,7 @@ export async function POST(request: NextRequest) {
     const TOTAL_DURATION = RW_CONFIG.duration * RW_CONFIG.moduleCount;
 
     const exam = await prisma.$transaction(
-      async (tx) => {
+      async (tx: any) => {
         return tx.exam.create({
           data: {
             title,
@@ -335,7 +335,7 @@ export async function POST(request: NextRequest) {
       { maxWait: 10_000, timeout: 15_000 },
     );
 
-    const sectionsPayload = exam.sections.map((s) => ({
+    const sectionsPayload = exam.sections.map((s: any) => ({
       id: s.id,
       subject: s.subject,
       title: s.title,

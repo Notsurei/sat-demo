@@ -193,7 +193,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
             });
 
             await tx.fullTestSectionSession.createMany({
-              data: exam.sections.map((section, idx) => ({
+              data: exam.sections.map((section, idx: number) => ({
                 fullTestSessionId: newSession.id,
                 examSectionId: section.id,
                 status: idx === 0 ? "IN_PROGRESS" : "NOT_STARTED",
@@ -214,11 +214,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
           { isolationLevel: "Serializable" },
         );
 
-        break; // transaction thành công → thoát retry loop
+        break;
       } catch (err) {
         const code = getPrismaErrorCode(err);
 
-        /* P2034 = serialization conflict → retry (transient) */
         if (code === "P2034" && attempt < MAX_TX_RETRIES - 1) {
           console.warn(
             `[start] P2034 conflict, retry ${attempt + 1}/${MAX_TX_RETRIES}`,
@@ -227,7 +226,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
           continue;
         }
 
-        /* P2002 = unique constraint (nếu bạn thêm unique index sau này) */
         if (code === "P2002") {
           return NextResponse.json(
             {
@@ -239,7 +237,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
           );
         }
 
-        /* P2034 hết retry → coi như conflict thật, trả 409 */
         if (code === "P2034") {
           return NextResponse.json(
             {
@@ -262,7 +259,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       );
     }
 
-    /* 5. Session đã active → 409 + data để frontend redirect */
     if (!result.created) {
       return NextResponse.json(
         {

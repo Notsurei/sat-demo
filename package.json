@@ -1,6 +1,7 @@
 {
   "name": "next-app-template",
   "version": "0.0.1",
+  "packageManager": "pnpm@11.1.2",
   "type": "module",
   "private": true,
   "scripts": {

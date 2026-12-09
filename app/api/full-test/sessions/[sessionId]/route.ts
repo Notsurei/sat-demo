@@ -298,10 +298,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         { status: 401, headers: NO_STORE },
       );
     }
-    console.error(
-      "GET /api/full-test/sessions/[sessionId] error:",
-      error,
-    );
+    console.error("GET /api/full-test/sessions/[sessionId] error:", error);
     return NextResponse.json(
       { success: false, message: "Failed to fetch test session" },
       { status: 500, headers: NO_STORE },
